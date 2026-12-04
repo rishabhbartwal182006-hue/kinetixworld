@@ -268,6 +268,7 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
     );
 
     let ownerNotified = false;
+    let bookingError: string | null = null;
     try {
       const resp = await fetch('/api/book', {
         method: 'POST',
@@ -284,10 +285,20 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
           calendarUrl: calUrl,
         }),
       });
-      const data = await resp.json();
-      ownerNotified = Boolean(resp.ok && data?.ownerNotified);
+      const rawText = await resp.text();
+      let data: any = {};
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        data = {};
+      }
+      if (!resp.ok) {
+        bookingError = data?.message || `Server error (HTTP ${resp.status})`;
+      } else {
+        ownerNotified = Boolean(data?.ownerNotified);
+      }
     } catch {
-      ownerNotified = false;
+      bookingError = 'Network error reaching /api/book.';
     } finally {
       setBookingLoading(false);
     }
@@ -297,20 +308,35 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
       {
         id: `b-${Date.now()}`,
         role: 'agent',
-        title: ownerNotified ? 'Request Sent for Approval' : 'Email Service Not Configured',
+        title: ownerNotified
+          ? 'Request Sent for Approval'
+          : bookingError
+            ? 'Booking Error'
+            : 'Email Service Not Configured',
         trace: [
           `tool:book_appointment → ${apptDate} ${apptTime}`,
           ownerNotified
             ? 'tool:notify_owner → report_emailed'
-            : 'tool:notify_owner → RESEND_API_KEY missing',
+            : bookingError
+              ? `tool:notify_owner → ${bookingError}`
+              : 'tool:notify_owner → RESEND_API_KEY missing',
         ],
         text: ownerNotified
           ? `Your request for ${apptDate} at ${apptTime} and project report have been sent to Rishabh for review. You will receive a confirmation email at ${apptEmail.trim()} once your slot is approved.`
-          : `Your slot (${apptDate} at ${apptTime}) was logged, but automatic email delivery requires RESEND_API_KEY in Vercel Environment Variables. You can also send it manually below:`,
+          : bookingError
+            ? `Could not send booking request: ${bookingError}`
+            : `Your slot (${apptDate} at ${apptTime}) was logged, but automatic email delivery requires RESEND_API_KEY in Vercel Environment Variables.`,
         items: [
           { label: 'Client', detail: `${apptName.trim()} (${apptEmail.trim()})` },
           { label: 'Requested Slot', detail: `${apptDate} • ${apptTime}` },
-          { label: 'Status', detail: ownerNotified ? 'Pending owner confirmation' : 'Waiting for email setup' },
+          {
+            label: 'Status',
+            detail: ownerNotified
+              ? 'Pending owner confirmation'
+              : bookingError
+                ? 'Failed to notify owner'
+                : 'Waiting for email setup',
+          },
         ],
         action: 'booked',
         calendarUrl: calUrl,

@@ -1,5 +1,33 @@
+import { createHmac } from 'crypto';
 import type { IncomingMessage, ServerResponse } from 'http';
-import { signBookingToken } from './confirm';
+
+type ConfirmPayload = {
+  name: string;
+  customerEmail: string;
+  phone?: string;
+  date: string;
+  time: string;
+  topic: string;
+  report?: BusinessReport | null;
+  calendarUrl?: string;
+  exp: number;
+};
+
+function getSigningSecret(): string {
+  return (
+    process.env.BOOKING_SECRET ||
+    process.env.RESEND_API_KEY ||
+    process.env.RESENDAPIKEY ||
+    process.env.GROQ_API_KEY ||
+    'kinetixworld-fallback-secret'
+  );
+}
+
+function signBookingToken(payload: ConfirmPayload): string {
+  const data = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = createHmac('sha256', getSigningSecret()).update(data).digest('base64url');
+  return `${data}.${sig}`;
+}
 
 type BusinessReport = {
   whatYouWant: string;
