@@ -297,39 +297,25 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
       {
         id: `b-${Date.now()}`,
         role: 'agent',
-        title: ownerNotified ? 'Request Sent for Approval' : 'Appointment Request Ready',
+        title: ownerNotified ? 'Request Sent for Approval' : 'Email Service Not Configured',
         trace: [
           `tool:book_appointment → ${apptDate} ${apptTime}`,
           ownerNotified
             ? 'tool:notify_owner → report_emailed'
-            : 'tool:calendar_link → generated',
+            : 'tool:notify_owner → RESEND_API_KEY missing',
         ],
         text: ownerNotified
           ? `Your request for ${apptDate} at ${apptTime} and project report have been sent to Rishabh for review. You will receive a confirmation email at ${apptEmail.trim()} once your slot is approved.`
-          : `Your request for ${apptDate} at ${apptTime} is prepared. Click below to send it directly to ${KINETIX_CONFIG.brand.email} for approval:`,
+          : `Your slot (${apptDate} at ${apptTime}) was logged, but automatic email delivery requires RESEND_API_KEY in Vercel Environment Variables. You can also send it manually below:`,
         items: [
           { label: 'Client', detail: `${apptName.trim()} (${apptEmail.trim()})` },
           { label: 'Requested Slot', detail: `${apptDate} • ${apptTime}` },
-          { label: 'Status', detail: 'Pending owner confirmation' },
+          { label: 'Status', detail: ownerNotified ? 'Pending owner confirmation' : 'Waiting for email setup' },
         ],
         action: 'booked',
         calendarUrl: calUrl,
       },
     ]);
-
-    if (!ownerNotified) {
-      const subject = encodeURIComponent(
-        `Appointment Request: ${apptDate} at ${apptTime} — ${apptName.trim()}`
-      );
-      const body = encodeURIComponent(
-        `Name: ${apptName.trim()}\nEmail: ${apptEmail.trim()}\nPhone: ${apptPhone.trim() || 'N/A'}\nDate: ${apptDate}\nTime: ${apptTime}\nTopic: ${topic}\n\n${
-          latestReport
-            ? `Feasibility Report:\nGoal: ${latestReport.whatYouWant}\nTimeline: ${latestReport.timeline}\n`
-            : ''
-        }`
-      );
-      window.location.href = `mailto:${KINETIX_CONFIG.brand.email}?subject=${subject}&body=${body}`;
-    }
   };
 
   return (
