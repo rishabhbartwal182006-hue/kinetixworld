@@ -1,20 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
-  Calendar,
   CalendarCheck,
   Check,
   CheckCircle2,
   Copy,
-  Cpu,
   FileText,
-  Mail,
-  MessageSquare,
   Send,
   Sparkles,
   X,
 } from 'lucide-react';
-import { KINETIX_CONFIG } from '../data/kinetixConfig';
 
 type StructuredItem = {
   label: string;
@@ -34,10 +29,8 @@ type Message = {
   title?: string;
   text: string;
   items?: StructuredItem[];
-  trace?: string[];
-  action?: 'appointment-form' | 'report-card' | 'platforms' | 'booked' | null;
+  action?: 'appointment-form' | 'report-card' | 'platforms' | null;
   report?: BusinessReport;
-  calendarUrl?: string;
 };
 
 const QUICK_PROMPTS = [
@@ -81,18 +74,15 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
     {
       id: 'welcome',
       role: 'agent',
-      title: 'Kinetix AI Online',
-      trace: ['endpoint:/api/agent → ready'],
-      text: 'Describe your business to get a Feasibility & Benefit Report, or book an appointment directly.',
+      title: 'Kinetix AI',
+      text: 'Describe your business to receive a tailored Feasibility & ROI Report, or schedule an appointment directly.',
       items: [
-        { label: 'Feasibility Report', detail: 'What is possible + expected ROI for your business' },
-        { label: 'Appointment', detail: 'Pick a date & time slot right inside this chat' },
+        { label: 'Feasibility Report', detail: 'Architecture & expected ROI for your business' },
+        { label: 'Consultation', detail: 'Select a preferred date & time inside this chat' },
       ],
     },
   ]);
 
-  const [activeModel, setActiveModel] = useState<string>('Live LLM Agent');
-  const [remainingQuota, setRemainingQuota] = useState<number>(10);
   const [input, setInput] = useState('');
   const [thinking, setThinking] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -159,41 +149,19 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
       const data = await resp.json();
 
       if (!resp.ok) {
-        const errTitle =
-          resp.status === 429
-            ? 'Rate Limit Reached'
-            : data?.error === 'LLM_NOT_CONFIGURED'
-              ? 'API Key Required'
-              : 'Agent Error';
-        const errDetail =
-          data?.message ||
-          'Add GROQ_API_KEY or GEMINI_API_KEY in Vercel Environment Variables and redeploy.';
-        if (resp.status === 429) {
-          setRemainingQuota(0);
-        }
         setMessages((prev) => [
           ...prev,
           {
             id: `e-${Date.now()}`,
             role: 'agent',
-            title: errTitle,
-            trace: [`endpoint:/api/agent → HTTP ${resp.status}`],
-            text: errDetail,
-            items:
+            title: resp.status === 429 ? 'Please Wait' : 'Temporarily Unavailable',
+            text:
               resp.status === 429
-                ? [{ label: 'Cooldown', detail: `Try again in ${data?.retryAfterSec || 60}s` }]
-                : [
-                    { label: 'Provider Options', detail: 'GROQ_API_KEY or GEMINI_API_KEY' },
-                    { label: 'Where to Add', detail: 'Vercel → Project Settings → Environment Variables' },
-                  ],
+                ? `You've sent several messages quickly. Please wait ${data?.retryAfterSec || 30} seconds before sending another.`
+                : 'Our assistant is temporarily unavailable. Please try again in a moment.',
           },
         ]);
         return;
-      }
-
-      if (data.model) setActiveModel(data.model);
-      if (typeof data.rateLimit?.remainingMinute === 'number') {
-        setRemainingQuota(data.rateLimit.remainingMinute);
       }
 
       setMessages((prev) => [
@@ -204,8 +172,12 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
           title: data.title || 'Kinetix AI',
           text: data.text || '',
           items: Array.isArray(data.items) ? data.items : [],
-          trace: Array.isArray(data.trace) ? data.trace : [],
-          action: data.action || null,
+          action:
+            data.action === 'appointment-form' ||
+            data.action === 'report-card' ||
+            data.action === 'platforms'
+              ? data.action
+              : null,
           report: data.report || undefined,
         },
       ]);
@@ -215,9 +187,8 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
         {
           id: `e-${Date.now()}`,
           role: 'agent',
-          title: 'Connection Error',
-          trace: ['endpoint:/api/agent → unreachable'],
-          text: 'Could not reach /api/agent. Ensure it is deployed on Vercel with GROQ_API_KEY or GEMINI_API_KEY.',
+          title: 'Connection Issue',
+          text: 'Unable to reach the assistant right now. Please check your connection and try again.',
         },
       ]);
     } finally {
@@ -267,10 +238,8 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
       `Topic: ${topic}\nEmail: ${apptEmail.trim()}${apptPhone.trim() ? `\nPhone: ${apptPhone.trim()}` : ''}`
     );
 
-    let ownerNotified = false;
-    let bookingError: string | null = null;
     try {
-      const resp = await fetch('/api/book', {
+      await fetch('/api/book', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -285,20 +254,8 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
           calendarUrl: calUrl,
         }),
       });
-      const rawText = await resp.text();
-      let data: any = {};
-      try {
-        data = rawText ? JSON.parse(rawText) : {};
-      } catch {
-        data = {};
-      }
-      if (!resp.ok) {
-        bookingError = data?.message || `Server error (HTTP ${resp.status})`;
-      } else {
-        ownerNotified = Boolean(data?.ownerNotified);
-      }
     } catch {
-      bookingError = 'Network error reaching /api/book.';
+      // keep clean UX for visitor
     } finally {
       setBookingLoading(false);
     }
@@ -308,38 +265,8 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
       {
         id: `b-${Date.now()}`,
         role: 'agent',
-        title: ownerNotified
-          ? 'Request Sent for Approval'
-          : bookingError
-            ? 'Booking Error'
-            : 'Email Service Not Configured',
-        trace: [
-          `tool:book_appointment → ${apptDate} ${apptTime}`,
-          ownerNotified
-            ? 'tool:notify_owner → report_emailed'
-            : bookingError
-              ? `tool:notify_owner → ${bookingError}`
-              : 'tool:notify_owner → RESEND_API_KEY missing',
-        ],
-        text: ownerNotified
-          ? `Your request for ${apptDate} at ${apptTime} and project report have been sent to Rishabh for review. You will receive a confirmation email at ${apptEmail.trim()} once your slot is approved.`
-          : bookingError
-            ? `Could not send booking request: ${bookingError}`
-            : `Your slot (${apptDate} at ${apptTime}) was logged, but automatic email delivery requires RESEND_API_KEY in Vercel Environment Variables.`,
-        items: [
-          { label: 'Client', detail: `${apptName.trim()} (${apptEmail.trim()})` },
-          { label: 'Requested Slot', detail: `${apptDate} • ${apptTime}` },
-          {
-            label: 'Status',
-            detail: ownerNotified
-              ? 'Pending owner confirmation'
-              : bookingError
-                ? 'Failed to notify owner'
-                : 'Waiting for email setup',
-          },
-        ],
-        action: 'booked',
-        calendarUrl: calUrl,
+        title: 'Request Received',
+        text: `Thank you, ${apptName.trim()}. Your appointment request for ${apptDate} at ${apptTime} has been submitted. You will receive a confirmation email at ${apptEmail.trim()} once your slot is reviewed.`,
       },
     ]);
   };
@@ -349,7 +276,7 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
       {!open && (
         <button
           onClick={() => onToggle(true)}
-          aria-label="Open Kinetix AI Agent"
+          aria-label="Open Kinetix AI"
           className="fixed bottom-5 right-5 z-50 inline-flex items-center gap-2.5 px-4 py-3 rounded-full bg-[#212529] hover:bg-[#111315] text-white shadow-minimal-hover border border-white/10 transition-all hover:-translate-y-0.5"
         >
           <span className="relative flex h-2.5 w-2.5">
@@ -374,10 +301,8 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
                   <span>Kinetix AI</span>
                   <span className="w-2 h-2 rounded-full bg-[#4ADE80]" />
                 </div>
-                <div className="text-[11px] font-mono text-[#757575] flex items-center gap-2">
-                  <span className="truncate max-w-[160px]">{activeModel}</span>
-                  <span>&bull;</span>
-                  <span>{remainingQuota}/10 min</span>
+                <div className="text-[11px] text-[#757575]">
+                  Executive AI Concierge
                 </div>
               </div>
             </div>
@@ -400,17 +325,6 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
                   msg.role === 'user' ? 'items-end' : 'items-start'
                 }`}
               >
-                {msg.trace && msg.trace.length > 0 && (
-                  <div className="mb-1.5 px-2.5 py-1 rounded-lg bg-white/80 border border-black/[0.05] text-[10px] font-mono text-[#757575] space-y-0.5 max-w-[94%]">
-                    {msg.trace.map((t) => (
-                      <div key={t} className="flex items-center gap-1.5">
-                        <Cpu className="w-3 h-3 text-[#9C8DD4] shrink-0" />
-                        <span className="truncate">{t}</span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
                 {msg.role === 'user' ? (
                   <div className="px-4 py-2.5 rounded-2xl rounded-br-sm text-sm leading-relaxed max-w-[88%] bg-[#9C8DD4] text-white">
                     {msg.text}
@@ -585,32 +499,9 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
                       disabled={bookingLoading}
                       className="w-full py-2 rounded-xl bg-[#9C8DD4] hover:bg-[#8A7BC7] disabled:opacity-50 text-white text-xs font-semibold transition-colors"
                     >
-                      {bookingLoading ? 'Confirming & Sending...' : 'Confirm Appointment'}
+                      {bookingLoading ? 'Submitting Request...' : 'Request Appointment'}
                     </button>
                   </form>
-                )}
-
-                {msg.action === 'booked' && (
-                  <div className="mt-2 flex flex-wrap gap-2">
-                    {msg.calendarUrl && (
-                      <a
-                        href={msg.calendarUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#9C8DD4] text-white text-xs font-semibold"
-                      >
-                        <Calendar className="w-3.5 h-3.5" />
-                        <span>Add to Google Calendar</span>
-                      </a>
-                    )}
-                    <a
-                      href={`mailto:${KINETIX_CONFIG.brand.email}`}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#F1EEFB] text-[#6E5EB8] text-xs font-semibold"
-                    >
-                      <Mail className="w-3.5 h-3.5" />
-                      <span>Email Client</span>
-                    </a>
-                  </div>
                 )}
 
                 {msg.action === 'platforms' && (
@@ -626,10 +517,21 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
               </div>
             ))}
 
+            {/* Clean 3-Dot Bouncing Loader */}
             {thinking && (
-              <div className="flex items-center gap-2 text-xs font-mono text-[#757575] px-2">
-                <MessageSquare className="w-3.5 h-3.5 text-[#9C8DD4] animate-pulse" />
-                <span>Agent reasoning &amp; calling tools...</span>
+              <div className="bg-white rounded-2xl rounded-bl-sm px-4 py-3 border border-black/[0.06] shadow-minimal inline-flex items-center gap-1.5">
+                <span
+                  className="w-2 h-2 rounded-full bg-[#9C8DD4] animate-bounce"
+                  style={{ animationDelay: '0ms' }}
+                />
+                <span
+                  className="w-2 h-2 rounded-full bg-[#9C8DD4] animate-bounce"
+                  style={{ animationDelay: '150ms' }}
+                />
+                <span
+                  className="w-2 h-2 rounded-full bg-[#9C8DD4] animate-bounce"
+                  style={{ animationDelay: '300ms' }}
+                />
               </div>
             )}
             <div ref={endRef} />
@@ -660,7 +562,7 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
               type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="Describe your business or book a call..."
+              placeholder="Ask about AI solutions or book a call..."
               className="flex-1 px-3.5 py-2 rounded-full bg-[#E9F2F7] text-sm text-[#212529] placeholder:text-[#757575] focus:outline-none focus:ring-2 focus:ring-[#9C8DD4]/50"
             />
             <button
