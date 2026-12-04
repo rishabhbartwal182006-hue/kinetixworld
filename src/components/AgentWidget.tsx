@@ -439,6 +439,7 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
                 {msg.action === 'inquiry-form' && (
                   <form
                     onSubmit={handleInquirySubmit}
+                    autoComplete="off"
                     className="mt-2 w-[94%] bg-white rounded-2xl p-3.5 border border-[#9C8DD4]/30 shadow-minimal space-y-2.5"
                   >
                     <div className="flex items-center gap-1.5 text-xs font-semibold text-[#6E5EB8]">
@@ -449,6 +450,7 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
                     <input
                       type="text"
                       required
+                      autoComplete="off"
                       value={clientName}
                       onChange={(e) => setClientName(e.target.value)}
                       placeholder="Your Name"
@@ -457,28 +459,32 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
                     <input
                       type="email"
                       required
+                      autoComplete="off"
                       value={clientEmail}
                       onChange={(e) => setClientEmail(e.target.value)}
-                      placeholder="Your Email (for approval & proposal)"
+                      placeholder="Your Email"
                       className="w-full px-3 py-1.5 rounded-lg bg-[#E9F2F7] text-xs text-[#212529] placeholder:text-[#757575] focus:outline-none focus:ring-2 focus:ring-[#9C8DD4]/50"
                     />
                     <input
                       type="text"
+                      autoComplete="off"
                       value={clientPhone}
                       onChange={(e) => setClientPhone(e.target.value)}
-                      placeholder="WhatsApp / Phone (optional)"
+                      placeholder="WhatsApp / Phone"
                       className="w-full px-3 py-1.5 rounded-lg bg-[#E9F2F7] text-xs text-[#212529] placeholder:text-[#757575] focus:outline-none focus:ring-2 focus:ring-[#9C8DD4]/50"
                     />
                     <input
                       type="text"
+                      autoComplete="off"
                       value={clientWebsite}
                       onChange={(e) => setClientWebsite(e.target.value)}
-                      placeholder="Business / Website URL (optional)"
+                      placeholder="Business / Website URL"
                       className="w-full px-3 py-1.5 rounded-lg bg-[#E9F2F7] text-xs text-[#212529] placeholder:text-[#757575] focus:outline-none focus:ring-2 focus:ring-[#9C8DD4]/50"
                     />
                     <input
                       type="text"
                       required
+                      autoComplete="off"
                       value={clientGoal}
                       onChange={(e) => setClientGoal(e.target.value)}
                       placeholder="What do you want us to build?"

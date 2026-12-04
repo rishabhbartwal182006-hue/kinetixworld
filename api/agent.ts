@@ -139,7 +139,7 @@ Rules:
 1. Use your tools whenever the user asks about services, live platforms, wants a feasibility/benefit report for their business, or wants to request a custom build / quote / contact Rishabh.
 2. When the user describes their business or asks "what is possible" / "create a report" / "what will benefit me", call \`generate_business_report\` with their details!
 3. When the user wants a custom AI build, quote, demo, or to get started, call \`request_project_inquiry\` and extract ANY details they already mentioned (name, email, phone, website, goal).
-4. Never ask the user to re-type details they already gave you—pass them in "prefill".
+4. Never ask the user to re-type details they already gave you—pass them in "prefill". NEVER put KinetixWorld's email (hello@kinetixworld.xyz) or Rishabh Bartwal into "prefill"—only include details the visitor explicitly typed for themselves, and leave any unmentioned field as "".
 5. Always respond in STRICT JSON matching this exact schema (no markdown fences, no extra keys):
 {
   "title": "Short 2-5 word heading",
@@ -280,14 +280,26 @@ function parseJsonResponse(raw: string): Omit<AgentOutput, 'trace' | 'model' | '
           }
         : undefined;
 
+    const rawEmail = typeof parsed.prefill?.email === 'string' ? parsed.prefill.email.trim() : '';
+    const safeEmail =
+      rawEmail &&
+      !rawEmail.toLowerCase().includes('kinetixworld.xyz') &&
+      !rawEmail.toLowerCase().includes('rishabhbartwal')
+        ? rawEmail
+        : undefined;
+
+    const rawName = typeof parsed.prefill?.name === 'string' ? parsed.prefill.name.trim() : '';
+    const safeName =
+      rawName && !rawName.toLowerCase().includes('rishabh bartwal') ? rawName : undefined;
+
     const prefill: InquiryPrefill | undefined =
       action === 'inquiry-form' && parsed.prefill
         ? {
-            name: typeof parsed.prefill.name === 'string' ? parsed.prefill.name : undefined,
-            email: typeof parsed.prefill.email === 'string' ? parsed.prefill.email : undefined,
-            phone: typeof parsed.prefill.phone === 'string' ? parsed.prefill.phone : undefined,
-            website: typeof parsed.prefill.website === 'string' ? parsed.prefill.website : undefined,
-            goal: typeof parsed.prefill.goal === 'string' ? parsed.prefill.goal : undefined,
+            name: safeName,
+            email: safeEmail,
+            phone: typeof parsed.prefill.phone === 'string' && parsed.prefill.phone.trim() ? parsed.prefill.phone.trim() : undefined,
+            website: typeof parsed.prefill.website === 'string' && parsed.prefill.website.trim() ? parsed.prefill.website.trim() : undefined,
+            goal: typeof parsed.prefill.goal === 'string' && parsed.prefill.goal.trim() ? parsed.prefill.goal.trim() : undefined,
           }
         : undefined;
 
