@@ -8,15 +8,13 @@ type BusinessReport = {
   timeline: string;
 };
 
-export type ConfirmPayload = {
+type ConfirmPayload = {
   name: string;
   customerEmail: string;
   phone?: string;
-  date: string;
-  time: string;
-  topic: string;
+  website?: string;
+  goal: string;
   report?: BusinessReport | null;
-  calendarUrl?: string;
   exp: number;
 };
 
@@ -30,13 +28,7 @@ function getSigningSecret(): string {
   );
 }
 
-export function signBookingToken(payload: ConfirmPayload): string {
-  const data = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
-  const sig = createHmac('sha256', getSigningSecret()).update(data).digest('base64url');
-  return `${data}.${sig}`;
-}
-
-function verifyBookingToken(token: string): ConfirmPayload | null {
+function verifyInquiryToken(token: string): ConfirmPayload | null {
   const parts = token.split('.');
   if (parts.length !== 2) return null;
   const [data, sig] = parts;
@@ -89,24 +81,19 @@ function buildCustomerConfirmationHtml(data: ConfirmPayload): string {
   return `
     <div style="font-family:Inter,Arial,sans-serif;max-width:620px;margin:0 auto;padding:24px;background:#FFFFFF;color:#212529;border:1px solid #E5E7EB;border-radius:16px;">
       <div style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;color:#9C8DD4;">
-        KinetixWorld &bull; Slot Confirmed
+        KinetixWorld &bull; Inquiry Approved
       </div>
-      <h2 style="margin:6px 0 12px;font-size:22px;">Your Appointment Is Confirmed</h2>
+      <h2 style="margin:6px 0 12px;font-size:22px;">Your AI Project Inquiry Is Approved</h2>
       <p style="font-size:14px;color:#4B5563;line-height:1.6;">
-        Hi ${escapeHtml(data.name)}, your consultation slot with KinetixWorld has been approved and confirmed.
+        Hi ${escapeHtml(data.name)}, we have reviewed your requirements and approved your project inquiry. We will reach out shortly with your implementation plan and next steps.
       </p>
       <div style="margin:16px 0;padding:14px 16px;border-radius:12px;background:#F1EEFB;font-size:14px;">
-        <div><strong>Date &amp; Time:</strong> ${escapeHtml(data.date)} at ${escapeHtml(data.time)}</div>
-        <div style="margin-top:4px;"><strong>Topic:</strong> ${escapeHtml(data.topic)}</div>
+        <div><strong>Project Goal:</strong> ${escapeHtml(data.goal)}</div>
+        ${data.website ? `<div style="margin-top:4px;"><strong>Website / Business:</strong> ${escapeHtml(data.website)}</div>` : ''}
       </div>
-      ${
-        data.calendarUrl
-          ? `<p style="margin:16px 0;"><a href="${escapeHtml(data.calendarUrl)}" style="display:inline-block;padding:10px 18px;border-radius:999px;background:#9C8DD4;color:#FFFFFF;text-decoration:none;font-weight:600;font-size:13px;">Add to Google Calendar</a></p>`
-          : ''
-      }
       ${renderReportHtml(data.report)}
       <p style="margin-top:20px;font-size:12px;color:#757575;">
-        Need to reschedule? Reply directly to this email or write to hello@kinetixworld.xyz.
+        Reply directly to this email or write to hello@kinetixworld.xyz with any additional details.
       </p>
     </div>
   `;
@@ -139,13 +126,13 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   const url = new URL(req.url || '/', `https://${req.headers.host || 'www.kinetixworld.xyz'}`);
   const token = url.searchParams.get('token') || '';
 
-  const payload = verifyBookingToken(token);
+  const payload = verifyInquiryToken(token);
   if (!payload) {
     return sendHtml(
       res,
       400,
       'Invalid or Expired Link',
-      'This appointment confirmation link is invalid or has expired.',
+      'This approval link is invalid or has expired.',
       false
     );
   }
@@ -179,7 +166,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         from: fromEmail,
         to: [payload.customerEmail],
         reply_to: ownerEmail,
-        subject: `Slot Confirmed — KinetixWorld (${payload.date} at ${payload.time})`,
+        subject: `Project Inquiry Approved — KinetixWorld`,
         html: buildCustomerConfirmationHtml(payload),
       }),
     });
@@ -198,8 +185,8 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     return sendHtml(
       res,
       200,
-      'Slot Confirmed & Client Notified',
-      `Confirmation email for ${payload.date} at ${payload.time} has been sent to ${payload.name} (${payload.customerEmail}).`,
+      'Inquiry Approved & Client Notified',
+      `Confirmation email has been sent to ${payload.name} (${payload.customerEmail}).`,
       true
     );
   } catch (err: any) {

@@ -1,15 +1,30 @@
 import { createHmac } from 'crypto';
 import type { IncomingMessage, ServerResponse } from 'http';
 
+type BusinessReport = {
+  whatYouWant: string;
+  whatIsPossible: string[];
+  benefits: string[];
+  timeline: string;
+};
+
+type InquiryPayload = {
+  name: string;
+  customerEmail: string;
+  phone?: string;
+  website?: string;
+  goal: string;
+  report?: BusinessReport | null;
+  conversationSummary?: string;
+};
+
 type ConfirmPayload = {
   name: string;
   customerEmail: string;
   phone?: string;
-  date: string;
-  time: string;
-  topic: string;
+  website?: string;
+  goal: string;
   report?: BusinessReport | null;
-  calendarUrl?: string;
   exp: number;
 };
 
@@ -23,45 +38,26 @@ function getSigningSecret(): string {
   );
 }
 
-function signBookingToken(payload: ConfirmPayload): string {
+function signInquiryToken(payload: ConfirmPayload): string {
   const data = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
   const sig = createHmac('sha256', getSigningSecret()).update(data).digest('base64url');
   return `${data}.${sig}`;
 }
 
-type BusinessReport = {
-  whatYouWant: string;
-  whatIsPossible: string[];
-  benefits: string[];
-  timeline: string;
-};
+const INQUIRY_WINDOW_MS = 3_600_000;
+const INQUIRY_MAX_PER_HOUR = 8;
+const inquiryBuckets = new Map<string, number[]>();
 
-type BookingPayload = {
-  name: string;
-  customerEmail: string;
-  phone?: string;
-  date: string;
-  time: string;
-  topic: string;
-  report?: BusinessReport | null;
-  conversationSummary?: string;
-  calendarUrl?: string;
-};
-
-const BOOKING_WINDOW_MS = 3_600_000;
-const BOOKING_MAX_PER_HOUR = 5;
-const bookingBuckets = new Map<string, number[]>();
-
-function checkBookingRateLimit(ip: string): boolean {
+function checkInquiryRateLimit(ip: string): boolean {
   const now = Date.now();
-  const prev = bookingBuckets.get(ip) || [];
-  const recent = prev.filter((ts) => now - ts < BOOKING_WINDOW_MS);
-  if (recent.length >= BOOKING_MAX_PER_HOUR) {
-    bookingBuckets.set(ip, recent);
+  const prev = inquiryBuckets.get(ip) || [];
+  const recent = prev.filter((ts) => now - ts < INQUIRY_WINDOW_MS);
+  if (recent.length >= INQUIRY_MAX_PER_HOUR) {
+    inquiryBuckets.set(ip, recent);
     return false;
   }
   recent.push(now);
-  bookingBuckets.set(ip, recent);
+  inquiryBuckets.set(ip, recent);
   return true;
 }
 
@@ -101,28 +97,29 @@ function renderReportHtml(report?: BusinessReport | null): string {
   `;
 }
 
-function buildOwnerApprovalEmailHtml(data: BookingPayload, confirmUrl: string): string {
+function buildOwnerApprovalEmailHtml(data: InquiryPayload, confirmUrl: string): string {
   return `
     <div style="font-family:Inter,Arial,sans-serif;max-width:620px;margin:0 auto;padding:24px;background:#FFFFFF;color:#212529;border:1px solid #E5E7EB;border-radius:16px;">
       <div style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;color:#9C8DD4;">
-        KinetixWorld &bull; Action Required
+        KinetixWorld &bull; New Project Inquiry
       </div>
-      <h2 style="margin:6px 0 8px;font-size:22px;">New Appointment Request: ${escapeHtml(data.name)}</h2>
+      <h2 style="margin:6px 0 8px;font-size:22px;">Project Inquiry from ${escapeHtml(data.name)}</h2>
       <p style="margin:0 0 16px;font-size:13px;color:#757575;">
-        The client has <strong>not</strong> been confirmed yet. Review their report below and click Confirm to send them the official confirmation email.
+        The client has <strong>not</strong> received a confirmation email yet. Review their requirements and click below to approve and notify them.
       </p>
 
       <div style="margin:18px 0;">
         <a href="${escapeHtml(confirmUrl)}" style="display:inline-block;padding:12px 22px;border-radius:999px;background:#9C8DD4;color:#FFFFFF;text-decoration:none;font-weight:700;font-size:14px;">
-          Confirm Slot &amp; Notify Client
+          Approve Inquiry &amp; Notify Client
         </a>
       </div>
 
       <table style="width:100%;border-collapse:collapse;font-size:14px;">
-        <tr><td style="padding:6px 0;color:#757575;width:140px;">Requested Slot</td><td style="padding:6px 0;font-weight:600;">${escapeHtml(data.date)} at ${escapeHtml(data.time)}</td></tr>
+        <tr><td style="padding:6px 0;color:#757575;width:140px;">Client Name</td><td style="padding:6px 0;font-weight:600;">${escapeHtml(data.name)}</td></tr>
         <tr><td style="padding:6px 0;color:#757575;">Client Email</td><td style="padding:6px 0;">${escapeHtml(data.customerEmail)}</td></tr>
         <tr><td style="padding:6px 0;color:#757575;">Phone / WhatsApp</td><td style="padding:6px 0;">${escapeHtml(data.phone || 'Not provided')}</td></tr>
-        <tr><td style="padding:6px 0;color:#757575;">Topic</td><td style="padding:6px 0;">${escapeHtml(data.topic)}</td></tr>
+        <tr><td style="padding:6px 0;color:#757575;">Website / Business</td><td style="padding:6px 0;">${escapeHtml(data.website || 'Not provided')}</td></tr>
+        <tr><td style="padding:6px 0;color:#757575;">Project Goal</td><td style="padding:6px 0;">${escapeHtml(data.goal)}</td></tr>
       </table>
 
       ${renderReportHtml(data.report)}
@@ -196,19 +193,19 @@ export default async function handler(req: IncomingMessage & { body?: any }, res
     return sendJson(res, 405, { error: 'Method not allowed' });
   }
 
-  if (!checkBookingRateLimit(getClientIp(req))) {
+  if (!checkInquiryRateLimit(getClientIp(req))) {
     return sendJson(res, 429, {
       error: 'RATE_LIMITED',
-      message: 'Too many booking requests. Please wait before submitting again.',
+      message: 'Too many requests. Please wait before submitting again.',
     });
   }
 
   try {
-    const body: BookingPayload = req.body ?? (await readJsonBody(req));
-    if (!body?.name?.trim() || !body?.customerEmail?.trim() || !body?.date || !body?.time) {
+    const body: InquiryPayload = req.body ?? (await readJsonBody(req));
+    if (!body?.name?.trim() || !body?.customerEmail?.trim()) {
       return sendJson(res, 400, {
         error: 'INVALID_INPUT',
-        message: 'Name, email, date, and time are required.',
+        message: 'Name and email are required.',
       });
     }
 
@@ -230,16 +227,14 @@ export default async function handler(req: IncomingMessage & { body?: any }, res
     const host = req.headers.host || 'www.kinetixworld.xyz';
     const proto = host.includes('localhost') ? 'http' : 'https';
 
-    const token = signBookingToken({
+    const token = signInquiryToken({
       name: body.name.trim(),
       customerEmail: body.customerEmail.trim(),
       phone: body.phone?.trim(),
-      date: body.date,
-      time: body.time,
-      topic: body.topic?.trim() || 'Agentic AI Consultation',
+      website: body.website?.trim(),
+      goal: body.goal?.trim() || 'Custom Agentic AI system',
       report: body.report || null,
-      calendarUrl: body.calendarUrl,
-      exp: Date.now() + 7 * 24 * 60 * 60 * 1000, // 7 days
+      exp: Date.now() + 7 * 24 * 60 * 60 * 1000,
     });
 
     const confirmUrl = `${proto}://${host}/api/confirm?token=${encodeURIComponent(token)}`;
@@ -248,7 +243,7 @@ export default async function handler(req: IncomingMessage & { body?: any }, res
       resendKey,
       fromEmail,
       ownerEmail,
-      `[Approval Needed] ${body.name.trim()} — ${body.date} ${body.time}`,
+      `[New AI Inquiry] ${body.name.trim()} — ${body.website?.trim() || 'KinetixWorld'}`,
       buildOwnerApprovalEmailHtml(body, confirmUrl),
       body.customerEmail.trim()
     );
@@ -259,8 +254,8 @@ export default async function handler(req: IncomingMessage & { body?: any }, res
     });
   } catch (err: any) {
     return sendJson(res, 500, {
-      error: 'BOOKING_ERROR',
-      message: err?.message || 'Failed to send booking request.',
+      error: 'INQUIRY_ERROR',
+      message: err?.message || 'Failed to send inquiry.',
     });
   }
 }

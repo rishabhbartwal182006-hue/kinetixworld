@@ -12,13 +12,12 @@ type BusinessReport = {
   timeline: string;
 };
 
-type AppointmentPrefill = {
+type InquiryPrefill = {
   name?: string;
   email?: string;
   phone?: string;
-  date?: string;
-  time?: string;
-  topic?: string;
+  website?: string;
+  goal?: string;
 };
 
 type AgentOutput = {
@@ -26,9 +25,9 @@ type AgentOutput = {
   text: string;
   items: { label: string; detail: string }[];
   trace: string[];
-  action: 'appointment-form' | 'report-card' | 'platforms' | null;
+  action: 'inquiry-form' | 'report-card' | 'platforms' | null;
   report?: BusinessReport;
-  prefill?: AppointmentPrefill;
+  prefill?: InquiryPrefill;
   model: string;
   rateLimit?: {
     remainingMinute: number;
@@ -134,26 +133,25 @@ const KINETIX_KNOWLEDGE = {
 };
 
 const SYSTEM_PROMPT = `You are Kinetix AI, the autonomous website concierge and solutions architect for KinetixWorld (founded by Rishabh Bartwal, hello@kinetixworld.xyz).
-You help business owners, startups, and parents understand what KinetixWorld builds, generate tailored Feasibility & ROI Reports, and book appointments.
+You help business owners, startups, and parents understand what KinetixWorld builds, generate tailored Feasibility & ROI Reports, and submit custom AI project inquiries.
 
 Rules:
-1. Use your tools whenever the user asks about services, live platforms, wants a feasibility/benefit report for their business, or wants to book an appointment/call.
+1. Use your tools whenever the user asks about services, live platforms, wants a feasibility/benefit report for their business, or wants to request a custom build / quote / contact Rishabh.
 2. When the user describes their business or asks "what is possible" / "create a report" / "what will benefit me", call \`generate_business_report\` with their details!
-3. When the user wants to book an appointment, call, demo, or consultation, call \`book_appointment\` and extract ANY details they already mentioned in the conversation (name, email, phone, date in YYYY-MM-DD, time in HH:MM 24h format, topic).
+3. When the user wants a custom AI build, quote, demo, or to get started, call \`request_project_inquiry\` and extract ANY details they already mentioned (name, email, phone, website, goal).
 4. Never ask the user to re-type details they already gave you—pass them in "prefill".
 5. Always respond in STRICT JSON matching this exact schema (no markdown fences, no extra keys):
 {
   "title": "Short 2-5 word heading",
   "text": "Concise 1-2 sentence executive summary",
   "items": [{ "label": "Short key", "detail": "Concise value" }],
-  "action": "appointment-form" | "report-card" | "platforms" | null,
+  "action": "inquiry-form" | "report-card" | "platforms" | null,
   "prefill": {
     "name": "string if mentioned",
     "email": "string if mentioned",
     "phone": "string if mentioned",
-    "date": "YYYY-MM-DD if mentioned",
-    "time": "HH:MM (24-hour) if mentioned",
-    "topic": "string if mentioned"
+    "website": "string if mentioned",
+    "goal": "string if mentioned"
   },
   "report": {
     "whatYouWant": "1-sentence summary of their goal",
@@ -162,7 +160,7 @@ Rules:
     "timeline": "e.g. 5-7 Days to Production"
   }
 }
-Only include "report" when "action" is "report-card". Only include "prefill" when "action" is "appointment-form". Omit them otherwise.`;
+Only include "report" when "action" is "report-card". Only include "prefill" when "action" is "inquiry-form". Omit them otherwise.`;
 
 const TOOLS = [
   {
@@ -200,19 +198,18 @@ const TOOLS = [
   {
     type: 'function',
     function: {
-      name: 'book_appointment',
-      description: 'Open or submit the appointment scheduler using any details the user already shared in the chat.',
+      name: 'request_project_inquiry',
+      description: 'Open or submit the custom AI project inquiry form using any details the user already shared in the chat.',
       parameters: {
         type: 'object',
         properties: {
           name: { type: 'string', description: 'Visitor name if mentioned' },
           email: { type: 'string', description: 'Visitor email if mentioned' },
           phone: { type: 'string', description: 'Visitor phone/WhatsApp if mentioned' },
-          date: { type: 'string', description: 'Preferred date (YYYY-MM-DD) if mentioned' },
-          time: { type: 'string', description: 'Preferred time (HH:MM 24h) if mentioned' },
-          topic: { type: 'string', description: 'Short topic for the appointment' },
+          website: { type: 'string', description: 'Business or website URL if mentioned' },
+          goal: { type: 'string', description: 'What they want to build or automate' },
         },
-        required: ['topic'],
+        required: ['goal'],
       },
     },
   },
@@ -237,19 +234,18 @@ function executeTool(name: string, args: Record<string, unknown>): string {
       instruction: 'Return action="report-card" with a tailored "report" object in your JSON.',
     });
   }
-  if (name === 'book_appointment') {
+  if (name === 'request_project_inquiry') {
     return JSON.stringify({
-      status: 'appointment_scheduler_ready',
+      status: 'inquiry_form_ready',
       prefill: {
         name: args.name || '',
         email: args.email || '',
         phone: args.phone || '',
-        date: args.date || '',
-        time: args.time || '',
-        topic: args.topic || 'Agentic AI Consultation',
+        website: args.website || '',
+        goal: args.goal || 'Custom Agentic AI system',
       },
       email: KINETIX_KNOWLEDGE.email,
-      instruction: 'Return action="appointment-form" with "prefill" populated from any details the user already gave.',
+      instruction: 'Return action="inquiry-form" with "prefill" populated from any details the user already gave.',
     });
   }
   return JSON.stringify({ error: 'Unknown tool' });
@@ -264,7 +260,7 @@ function parseJsonResponse(raw: string): Omit<AgentOutput, 'trace' | 'model' | '
   try {
     const parsed = JSON.parse(cleaned);
     const action =
-      parsed.action === 'appointment-form' ||
+      parsed.action === 'inquiry-form' ||
       parsed.action === 'report-card' ||
       parsed.action === 'platforms'
         ? parsed.action
@@ -284,15 +280,14 @@ function parseJsonResponse(raw: string): Omit<AgentOutput, 'trace' | 'model' | '
           }
         : undefined;
 
-    const prefill: AppointmentPrefill | undefined =
-      action === 'appointment-form' && parsed.prefill
+    const prefill: InquiryPrefill | undefined =
+      action === 'inquiry-form' && parsed.prefill
         ? {
             name: typeof parsed.prefill.name === 'string' ? parsed.prefill.name : undefined,
             email: typeof parsed.prefill.email === 'string' ? parsed.prefill.email : undefined,
             phone: typeof parsed.prefill.phone === 'string' ? parsed.prefill.phone : undefined,
-            date: typeof parsed.prefill.date === 'string' ? parsed.prefill.date : undefined,
-            time: typeof parsed.prefill.time === 'string' ? parsed.prefill.time : undefined,
-            topic: typeof parsed.prefill.topic === 'string' ? parsed.prefill.topic : undefined,
+            website: typeof parsed.prefill.website === 'string' ? parsed.prefill.website : undefined,
+            goal: typeof parsed.prefill.goal === 'string' ? parsed.prefill.goal : undefined,
           }
         : undefined;
 
