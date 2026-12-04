@@ -40,19 +40,22 @@ const QUICK_PROMPTS = [
   'Show your live web platforms',
 ];
 
-const TIME_SLOTS = ['10:00 AM', '12:00 PM', '03:00 PM', '06:00 PM', '08:00 PM'];
+function formatTimeDisplay(time24: string): string {
+  const match = time24.match(/^(\d{2}):(\d{2})$/);
+  if (!match) return time24;
+  let h = parseInt(match[1], 10);
+  const m = match[2];
+  const suffix = h >= 12 ? 'PM' : 'AM';
+  if (h === 0) h = 12;
+  else if (h > 12) h -= 12;
+  return `${String(h).padStart(2, '0')}:${m} ${suffix}`;
+}
 
-function buildGoogleCalendarUrl(title: string, date: string, time: string, details: string): string {
+function buildGoogleCalendarUrl(title: string, date: string, time24: string, details: string): string {
   const cleanDate = date.replace(/-/g, '');
-  const match = time.match(/^(\d{2}):(\d{2})\s(AM|PM)$/);
-  let hour = 10;
-  let minute = 0;
-  if (match) {
-    hour = parseInt(match[1], 10);
-    minute = parseInt(match[2], 10);
-    if (match[3] === 'PM' && hour !== 12) hour += 12;
-    if (match[3] === 'AM' && hour === 12) hour = 0;
-  }
+  const match = time24.match(/^(\d{2}):(\d{2})$/);
+  const hour = match ? parseInt(match[1], 10) : 12;
+  const minute = match ? parseInt(match[2], 10) : 0;
   const pad = (n: number) => String(n).padStart(2, '0');
   const start = `${cleanDate}T${pad(hour)}${pad(minute)}00`;
   const endHour = (hour + 1) % 24;
@@ -93,7 +96,7 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
   const [apptEmail, setApptEmail] = useState('');
   const [apptPhone, setApptPhone] = useState('');
   const [apptDate, setApptDate] = useState(todayIso);
-  const [apptTime, setApptTime] = useState(TIME_SLOTS[1]);
+  const [apptTime, setApptTime] = useState('12:00');
   const [apptTopic, setApptTopic] = useState('');
   const [bookingLoading, setBookingLoading] = useState(false);
 
@@ -164,6 +167,32 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
         return;
       }
 
+      const pf = data.prefill;
+      if (pf) {
+        if (pf.name) setApptName(pf.name);
+        if (pf.email) setApptEmail(pf.email);
+        if (pf.phone) setApptPhone(pf.phone);
+        if (pf.date) setApptDate(pf.date);
+        if (pf.time) setApptTime(pf.time);
+        if (pf.topic) setApptTopic(pf.topic);
+
+        // If the visitor already gave all required details in chat, submit directly without asking again
+        if (data.action === 'appointment-form' && pf.name && pf.email && pf.date && pf.time) {
+          await submitAppointment(
+            {
+              name: pf.name,
+              email: pf.email,
+              phone: pf.phone || '',
+              date: pf.date,
+              time: pf.time,
+              topic: pf.topic || 'Agentic AI Consultation',
+            },
+            nextHistory
+          );
+          return;
+        }
+      }
+
       setMessages((prev) => [
         ...prev,
         {
@@ -219,23 +248,27 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
     }
   };
 
-  const handleAppointmentSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!apptName.trim() || !apptEmail.trim() || bookingLoading) return;
+  const submitAppointment = async (
+    details: { name: string; email: string; phone: string; date: string; time: string; topic: string },
+    historyOverride?: Message[]
+  ) => {
+    if (!details.name.trim() || !details.email.trim() || bookingLoading) return;
 
     setBookingLoading(true);
-    const topic = apptTopic.trim() || 'Agentic AI Consultation';
-    const latestReport = [...messages].reverse().find((m) => m.report)?.report || null;
-    const conversationSummary = messages
+    const sourceMsgs = historyOverride || messages;
+    const topic = details.topic.trim() || 'Agentic AI Consultation';
+    const displayTime = formatTimeDisplay(details.time);
+    const latestReport = [...sourceMsgs].reverse().find((m) => m.report)?.report || null;
+    const conversationSummary = sourceMsgs
       .filter((m) => m.id !== 'welcome')
       .map((m) => `${m.role === 'user' ? 'Client' : 'Kinetix AI'}: ${m.text}`)
       .join('\n');
 
     const calUrl = buildGoogleCalendarUrl(
-      `KinetixWorld Appointment — ${apptName.trim()}`,
-      apptDate,
-      apptTime,
-      `Topic: ${topic}\nEmail: ${apptEmail.trim()}${apptPhone.trim() ? `\nPhone: ${apptPhone.trim()}` : ''}`
+      `KinetixWorld Appointment — ${details.name.trim()}`,
+      details.date,
+      details.time,
+      `Topic: ${topic}\nEmail: ${details.email.trim()}${details.phone.trim() ? `\nPhone: ${details.phone.trim()}` : ''}`
     );
 
     try {
@@ -243,11 +276,11 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          name: apptName.trim(),
-          customerEmail: apptEmail.trim(),
-          phone: apptPhone.trim(),
-          date: apptDate,
-          time: apptTime,
+          name: details.name.trim(),
+          customerEmail: details.email.trim(),
+          phone: details.phone.trim(),
+          date: details.date,
+          time: displayTime,
           topic,
           report: latestReport,
           conversationSummary,
@@ -266,9 +299,21 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
         id: `b-${Date.now()}`,
         role: 'agent',
         title: 'Request Received',
-        text: `Thank you, ${apptName.trim()}. Your appointment request for ${apptDate} at ${apptTime} has been submitted. You will receive a confirmation email at ${apptEmail.trim()} once your slot is reviewed.`,
+        text: `Thank you, ${details.name.trim()}. Your appointment request for ${details.date} at ${displayTime} has been submitted. You will receive a confirmation email at ${details.email.trim()} once your slot is reviewed.`,
       },
     ]);
+  };
+
+  const handleAppointmentSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await submitAppointment({
+      name: apptName,
+      email: apptEmail,
+      phone: apptPhone,
+      date: apptDate,
+      time: apptTime,
+      topic: apptTopic,
+    });
   };
 
   return (
@@ -451,17 +496,13 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
                         onChange={(e) => setApptDate(e.target.value)}
                         className="px-2.5 py-1.5 rounded-lg bg-[#E9F2F7] text-xs text-[#212529] focus:outline-none focus:ring-2 focus:ring-[#9C8DD4]/50"
                       />
-                      <select
+                      <input
+                        type="time"
+                        required
                         value={apptTime}
                         onChange={(e) => setApptTime(e.target.value)}
                         className="px-2.5 py-1.5 rounded-lg bg-[#E9F2F7] text-xs text-[#212529] focus:outline-none focus:ring-2 focus:ring-[#9C8DD4]/50"
-                      >
-                        {TIME_SLOTS.map((slot) => (
-                          <option key={slot} value={slot}>
-                            {slot}
-                          </option>
-                        ))}
-                      </select>
+                      />
                     </div>
 
                     <input
