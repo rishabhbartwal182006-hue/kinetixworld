@@ -274,7 +274,8 @@ async function runGroqAgent(messages: ChatTurn[], apiKey: string): Promise<Agent
   const candidates = [
     process.env.GROQ_MODEL,
     'openai/gpt-oss-20b',
-    'llama-3.1-8b-instant',
+    'openai/gpt-oss-120b',
+    'llama-3.3-70b-versatile',
   ].filter((m): m is string => Boolean(m));
 
   let lastError: Error | null = null;
@@ -303,6 +304,36 @@ async function runGroqAgent(messages: ChatTurn[], apiKey: string): Promise<Agent
 
         if (!resp.ok) {
           const errText = await resp.text();
+          // If tool-calling format failed (400), retry this same model without tools using JSON mode
+          if (resp.status === 400) {
+            const fallbackResp = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${apiKey}`,
+              },
+              body: JSON.stringify({
+                model,
+                messages: [
+                  {
+                    role: 'system',
+                    content: `${SYSTEM_PROMPT}\n\nVerified KinetixWorld Context:\n${JSON.stringify(KINETIX_KNOWLEDGE)}`,
+                  },
+                  ...messages,
+                ],
+                response_format: { type: 'json_object' },
+                temperature: 0.2,
+                max_tokens: 900,
+              }),
+            });
+            if (fallbackResp.ok) {
+              const fbData: any = await fallbackResp.json();
+              const fbContent = fbData.choices?.[0]?.message?.content || '';
+              trace.push('mode:structured_json → verified');
+              const structured = parseJsonResponse(fbContent);
+              return { ...structured, trace, model: `groq/${model}` };
+            }
+          }
           throw new Error(`Groq API error (${resp.status}): ${errText}`);
         }
 
