@@ -267,7 +267,7 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
       `Topic: ${topic}\nEmail: ${apptEmail.trim()}${apptPhone.trim() ? `\nPhone: ${apptPhone.trim()}` : ''}`
     );
 
-    let emailsSent = false;
+    let ownerNotified = false;
     try {
       const resp = await fetch('/api/book', {
         method: 'POST',
@@ -285,9 +285,9 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
         }),
       });
       const data = await resp.json();
-      emailsSent = Boolean(resp.ok && data?.emailsSent);
+      ownerNotified = Boolean(resp.ok && data?.ownerNotified);
     } catch {
-      emailsSent = false;
+      ownerNotified = false;
     } finally {
       setBookingLoading(false);
     }
@@ -297,27 +297,27 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
       {
         id: `b-${Date.now()}`,
         role: 'agent',
-        title: emailsSent ? 'Appointment Confirmed & Emails Sent' : 'Appointment Scheduled',
+        title: ownerNotified ? 'Request Sent for Approval' : 'Appointment Request Ready',
         trace: [
           `tool:book_appointment → ${apptDate} ${apptTime}`,
-          emailsSent
-            ? `tool:send_emails → owner + ${apptEmail.trim()}`
+          ownerNotified
+            ? 'tool:notify_owner → report_emailed'
             : 'tool:calendar_link → generated',
         ],
-        text: emailsSent
-          ? `Confirmed for ${apptDate} at ${apptTime}. Confirmation and your full report have been emailed to both ${apptEmail.trim()} and ${KINETIX_CONFIG.brand.email}.`
-          : `Your slot for ${apptDate} at ${apptTime} is prepared. Add it to Google Calendar or send the confirmation email below:`,
+        text: ownerNotified
+          ? `Your request for ${apptDate} at ${apptTime} and project report have been sent to Rishabh for review. You will receive a confirmation email at ${apptEmail.trim()} once your slot is approved.`
+          : `Your request for ${apptDate} at ${apptTime} is prepared. Click below to send it directly to ${KINETIX_CONFIG.brand.email} for approval:`,
         items: [
           { label: 'Client', detail: `${apptName.trim()} (${apptEmail.trim()})` },
-          { label: 'Schedule', detail: `${apptDate} • ${apptTime}` },
-          { label: 'Topic', detail: topic },
+          { label: 'Requested Slot', detail: `${apptDate} • ${apptTime}` },
+          { label: 'Status', detail: 'Pending owner confirmation' },
         ],
         action: 'booked',
         calendarUrl: calUrl,
       },
     ]);
 
-    if (!emailsSent) {
+    if (!ownerNotified) {
       const subject = encodeURIComponent(
         `Appointment Request: ${apptDate} at ${apptTime} — ${apptName.trim()}`
       );
