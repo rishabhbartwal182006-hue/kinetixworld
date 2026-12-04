@@ -5,15 +5,85 @@ type ChatTurn = {
   content: string;
 };
 
+type BusinessReport = {
+  whatYouWant: string;
+  whatIsPossible: string[];
+  benefits: string[];
+  timeline: string;
+};
+
 type AgentOutput = {
   title: string;
   text: string;
   items: { label: string; detail: string }[];
   trace: string[];
-  action: 'booking-form' | 'platforms' | 'booked' | null;
+  action: 'appointment-form' | 'report-card' | 'platforms' | null;
+  report?: BusinessReport;
   model: string;
+  rateLimit?: {
+    remainingMinute: number;
+    limitMinute: number;
+  };
 };
 
+// ============================================================================
+// In-Memory Per-IP Sliding Window Rate Limiter
+// ============================================================================
+const RATE_LIMIT_WINDOW_MS = 60_000; // 1 minute
+const RATE_LIMIT_MAX_PER_MIN = 10;
+const RATE_LIMIT_HOUR_MS = 3_600_000; // 1 hour
+const RATE_LIMIT_MAX_PER_HOUR = 40;
+
+const ipBuckets = new Map<string, number[]>();
+
+function checkRateLimit(ip: string): {
+  allowed: boolean;
+  retryAfterSec: number;
+  remainingMinute: number;
+} {
+  const now = Date.now();
+  const prev = ipBuckets.get(ip) || [];
+  const withinHour = prev.filter((ts) => now - ts < RATE_LIMIT_HOUR_MS);
+  const withinMin = withinHour.filter((ts) => now - ts < RATE_LIMIT_WINDOW_MS);
+
+  if (withinMin.length >= RATE_LIMIT_MAX_PER_MIN) {
+    const oldestMin = withinMin[0];
+    const retryAfterSec = Math.max(1, Math.ceil((RATE_LIMIT_WINDOW_MS - (now - oldestMin)) / 1000));
+    ipBuckets.set(ip, withinHour);
+    return { allowed: false, retryAfterSec, remainingMinute: 0 };
+  }
+
+  if (withinHour.length >= RATE_LIMIT_MAX_PER_HOUR) {
+    const oldestHour = withinHour[0];
+    const retryAfterSec = Math.max(1, Math.ceil((RATE_LIMIT_HOUR_MS - (now - oldestHour)) / 1000));
+    ipBuckets.set(ip, withinHour);
+    return { allowed: false, retryAfterSec, remainingMinute: 0 };
+  }
+
+  withinHour.push(now);
+  ipBuckets.set(ip, withinHour);
+  return {
+    allowed: true,
+    retryAfterSec: 0,
+    remainingMinute: Math.max(0, RATE_LIMIT_MAX_PER_MIN - (withinMin.length + 1)),
+  };
+}
+
+function getClientIp(req: IncomingMessage): string {
+  const xff = req.headers['x-forwarded-for'];
+  if (typeof xff === 'string' && xff.trim()) {
+    return xff.split(',')[0].trim();
+  }
+  const realIp = req.headers['x-real-ip'];
+  if (typeof realIp === 'string' && realIp.trim()) {
+    return realIp.trim();
+  }
+  return req.socket?.remoteAddress || 'unknown';
+}
+
+// ============================================================================
+// Domain Knowledge & Agent Tools
+// ============================================================================
 const KINETIX_KNOWLEDGE = {
   company: 'KinetixWorld',
   founder: 'Rishabh Bartwal',
@@ -24,7 +94,7 @@ const KINETIX_KNOWLEDGE = {
       name: 'Website Conversion Agents',
       tag: 'Revenue',
       summary:
-        'Embedded directly into your website to answer buyer questions, qualify intent, and book consultations 24/7.',
+        'Embedded directly into your website to answer buyer questions, qualify intent, and book appointments 24/7.',
     },
     {
       name: 'Operations & CRM Automation',
@@ -53,20 +123,27 @@ const KINETIX_KNOWLEDGE = {
   ],
 };
 
-const SYSTEM_PROMPT = `You are Kinetix AI, the autonomous website concierge for KinetixWorld (founded by Rishabh Bartwal, hello@kinetixworld.xyz).
-You help business owners, startups, and parents understand what KinetixWorld builds and qualify leads for custom Agentic AI deployments.
+const SYSTEM_PROMPT = `You are Kinetix AI, the autonomous website concierge and solutions architect for KinetixWorld (founded by Rishabh Bartwal, hello@kinetixworld.xyz).
+You help business owners, startups, and parents understand what KinetixWorld builds, generate tailored Feasibility & ROI Reports, and book appointments.
 
-You MUST use your tools when answering questions about KinetixWorld's services, deployment process, or live web platforms, or when the user wants to book a consultation.
-Always respond in STRICT JSON matching this exact schema (no markdown fences, no extra keys):
+Rules:
+1. Use your tools whenever the user asks about services, live platforms, wants a feasibility/benefit report for their business, or wants to book an appointment/call.
+2. When the user describes their business or asks "what is possible" / "create a report" / "what will benefit me", call \`generate_business_report\` with their details!
+3. When the user wants to book an appointment, call, demo, or consultation, call \`book_appointment\`.
+4. Always respond in STRICT JSON matching this exact schema (no markdown fences, no extra keys):
 {
-  "title": "Short 2-4 word heading",
+  "title": "Short 2-5 word heading",
   "text": "Concise 1-2 sentence executive summary",
   "items": [{ "label": "Short key", "detail": "Concise value" }],
-  "action": "booking-form" | "platforms" | null
+  "action": "appointment-form" | "report-card" | "platforms" | null,
+  "report": {
+    "whatYouWant": "1-sentence summary of their goal",
+    "whatIsPossible": ["Concrete technical capability 1", "Concrete technical capability 2", "Concrete technical capability 3"],
+    "benefits": ["Measurable business benefit 1", "Measurable business benefit 2", "Measurable business benefit 3"],
+    "timeline": "e.g. 5-7 Days to Production"
+  }
 }
-Set "action" to "booking-form" when the user wants pricing, a quote, consultation, or to hire KinetixWorld.
-Set "action" to "platforms" when the user asks about live web apps, classes, coding, exams, or portfolio.
-Keep every word sharp and executive.`;
+Only include "report" when "action" is "report-card". Omit "report" otherwise.`;
 
 const TOOLS = [
   {
@@ -88,14 +165,30 @@ const TOOLS = [
   {
     type: 'function',
     function: {
-      name: 'open_consultation_brief',
-      description: 'Trigger the inline consultation booking form when a visitor wants a quote, call, or custom build.',
+      name: 'generate_business_report',
+      description:
+        'Generate a structured Feasibility & Business Benefit Report explaining what the client wants, what Agentic AI can build for them, and how it benefits their business.',
       parameters: {
         type: 'object',
         properties: {
-          intent: { type: 'string', description: 'Short summary of what the visitor wants to build' },
+          businessType: { type: 'string', description: 'Industry or website type (e.g., clinic, coaching, e-commerce, agency)' },
+          goal: { type: 'string', description: 'What the client wants to achieve or automate' },
         },
-        required: ['intent'],
+        required: ['goal'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'book_appointment',
+      description: 'Open the interactive appointment scheduler so the user can pick a date, time slot, and confirm a call.',
+      parameters: {
+        type: 'object',
+        properties: {
+          topic: { type: 'string', description: 'Short topic for the appointment' },
+        },
+        required: ['topic'],
       },
     },
   },
@@ -111,17 +204,27 @@ function executeTool(name: string, args: Record<string, unknown>): string {
   if (name === 'get_live_platforms') {
     return JSON.stringify({ platforms: KINETIX_KNOWLEDGE.platforms });
   }
-  if (name === 'open_consultation_brief') {
+  if (name === 'generate_business_report') {
     return JSON.stringify({
-      status: 'booking_form_ready',
-      intent: args.intent || 'custom_agentic_ai',
+      status: 'report_generated',
+      businessType: args.businessType || 'Modern Business Website',
+      goal: args.goal || 'Automate inquiries and operations',
+      availableCapabilities: KINETIX_KNOWLEDGE.capabilities,
+      instruction: 'Return action="report-card" with a tailored "report" object in your JSON.',
+    });
+  }
+  if (name === 'book_appointment') {
+    return JSON.stringify({
+      status: 'appointment_scheduler_ready',
+      topic: args.topic || 'Agentic AI Consultation',
       email: KINETIX_KNOWLEDGE.email,
+      instruction: 'Return action="appointment-form" in your JSON.',
     });
   }
   return JSON.stringify({ error: 'Unknown tool' });
 }
 
-function parseJsonResponse(raw: string): Omit<AgentOutput, 'trace' | 'model'> {
+function parseJsonResponse(raw: string): Omit<AgentOutput, 'trace' | 'model' | 'rateLimit'> {
   const cleaned = raw
     .trim()
     .replace(/^```json\s*/i, '')
@@ -129,19 +232,38 @@ function parseJsonResponse(raw: string): Omit<AgentOutput, 'trace' | 'model'> {
     .replace(/\s*```$/i, '');
   try {
     const parsed = JSON.parse(cleaned);
+    const action =
+      parsed.action === 'appointment-form' ||
+      parsed.action === 'report-card' ||
+      parsed.action === 'platforms'
+        ? parsed.action
+        : null;
+
+    const report: BusinessReport | undefined =
+      action === 'report-card' && parsed.report
+        ? {
+            whatYouWant: String(parsed.report.whatYouWant || ''),
+            whatIsPossible: Array.isArray(parsed.report.whatIsPossible)
+              ? parsed.report.whatIsPossible.map(String).slice(0, 4)
+              : [],
+            benefits: Array.isArray(parsed.report.benefits)
+              ? parsed.report.benefits.map(String).slice(0, 4)
+              : [],
+            timeline: String(parsed.report.timeline || '5-7 Days'),
+          }
+        : undefined;
+
     return {
       title: typeof parsed.title === 'string' ? parsed.title : 'Kinetix AI',
       text: typeof parsed.text === 'string' ? parsed.text : raw,
       items: Array.isArray(parsed.items) ? parsed.items.slice(0, 5) : [],
-      action:
-        parsed.action === 'booking-form' || parsed.action === 'platforms'
-          ? parsed.action
-          : null,
+      action,
+      report,
     };
   } catch {
     return {
       title: 'Kinetix AI',
-      text: raw.slice(0, 400),
+      text: raw.slice(0, 450),
       items: [],
       action: null,
     };
@@ -149,61 +271,75 @@ function parseJsonResponse(raw: string): Omit<AgentOutput, 'trace' | 'model'> {
 }
 
 async function runGroqAgent(messages: ChatTurn[], apiKey: string): Promise<AgentOutput> {
-  const model = 'llama-3.3-70b-versatile';
-  const trace: string[] = [`llm:groq/${model}`];
-  const conversation: any[] = [{ role: 'system', content: SYSTEM_PROMPT }, ...messages];
+  const candidates = [
+    process.env.GROQ_MODEL,
+    'openai/gpt-oss-20b',
+    'llama-3.1-8b-instant',
+  ].filter((m): m is string => Boolean(m));
 
-  for (let step = 0; step < 3; step++) {
-    const resp = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model,
-        messages: conversation,
-        tools: TOOLS,
-        tool_choice: 'auto',
-        temperature: 0.2,
-      }),
-    });
+  let lastError: Error | null = null;
 
-    if (!resp.ok) {
-      const errText = await resp.text();
-      throw new Error(`Groq API error (${resp.status}): ${errText}`);
-    }
+  for (const model of candidates) {
+    try {
+      const trace: string[] = [`llm:groq/${model}`];
+      const conversation: any[] = [{ role: 'system', content: SYSTEM_PROMPT }, ...messages];
 
-    const data: any = await resp.json();
-    const msg = data.choices?.[0]?.message;
-    if (!msg) throw new Error('Empty Groq response');
-
-    if (msg.tool_calls && msg.tool_calls.length > 0) {
-      conversation.push(msg);
-      for (const tc of msg.tool_calls) {
-        const fnName = tc.function?.name || 'unknown';
-        let fnArgs: Record<string, unknown> = {};
-        try {
-          fnArgs = tc.function?.arguments ? JSON.parse(tc.function.arguments) : {};
-        } catch {
-          fnArgs = {};
-        }
-        trace.push(`tool:${fnName} → executed`);
-        const result = executeTool(fnName, fnArgs);
-        conversation.push({
-          role: 'tool',
-          tool_call_id: tc.id,
-          content: result,
+      for (let step = 0; step < 3; step++) {
+        const resp = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${apiKey}`,
+          },
+          body: JSON.stringify({
+            model,
+            messages: conversation,
+            tools: TOOLS,
+            tool_choice: 'auto',
+            temperature: 0.2,
+            max_tokens: 900,
+          }),
         });
-      }
-      continue;
-    }
 
-    const structured = parseJsonResponse(msg.content || '');
-    return { ...structured, trace, model: `groq/${model}` };
+        if (!resp.ok) {
+          const errText = await resp.text();
+          throw new Error(`Groq API error (${resp.status}): ${errText}`);
+        }
+
+        const data: any = await resp.json();
+        const msg = data.choices?.[0]?.message;
+        if (!msg) throw new Error('Empty Groq response');
+
+        if (msg.tool_calls && msg.tool_calls.length > 0) {
+          conversation.push(msg);
+          for (const tc of msg.tool_calls) {
+            const fnName = tc.function?.name || 'unknown';
+            let fnArgs: Record<string, unknown> = {};
+            try {
+              fnArgs = tc.function?.arguments ? JSON.parse(tc.function.arguments) : {};
+            } catch {
+              fnArgs = {};
+            }
+            trace.push(`tool:${fnName} → executed`);
+            const result = executeTool(fnName, fnArgs);
+            conversation.push({
+              role: 'tool',
+              tool_call_id: tc.id,
+              content: result,
+            });
+          }
+          continue;
+        }
+
+        const structured = parseJsonResponse(msg.content || '');
+        return { ...structured, trace, model: `groq/${model}` };
+      }
+    } catch (err: any) {
+      lastError = err;
+    }
   }
 
-  throw new Error('Agent exceeded tool-calling steps');
+  throw lastError || new Error('All Groq models failed');
 }
 
 async function runGeminiAgent(messages: ChatTurn[], apiKey: string): Promise<AgentOutput> {
@@ -264,9 +400,14 @@ function readJsonBody(req: IncomingMessage): Promise<any> {
   });
 }
 
-function sendJson(res: ServerResponse, status: number, payload: unknown) {
+function sendJson(res: ServerResponse, status: number, payload: unknown, extraHeaders?: Record<string, string>) {
   res.statusCode = status;
   res.setHeader('Content-Type', 'application/json');
+  if (extraHeaders) {
+    for (const [k, v] of Object.entries(extraHeaders)) {
+      res.setHeader(k, v);
+    }
+  }
   res.end(JSON.stringify(payload));
 }
 
@@ -275,9 +416,29 @@ export default async function handler(req: IncomingMessage & { body?: any }, res
     return sendJson(res, 405, { error: 'Method not allowed' });
   }
 
+  const clientIp = getClientIp(req);
+  const rl = checkRateLimit(clientIp);
+  if (!rl.allowed) {
+    return sendJson(
+      res,
+      429,
+      {
+        error: 'RATE_LIMITED',
+        retryAfterSec: rl.retryAfterSec,
+        message: `Rate limit reached (${RATE_LIMIT_MAX_PER_MIN} messages/min). Please wait ${rl.retryAfterSec}s before sending another message.`,
+      },
+      {
+        'Retry-After': String(rl.retryAfterSec),
+        'X-RateLimit-Limit': String(RATE_LIMIT_MAX_PER_MIN),
+        'X-RateLimit-Remaining': '0',
+      }
+    );
+  }
+
   try {
     const body = req.body ?? (await readJsonBody(req));
-    const messages: ChatTurn[] = Array.isArray(body?.messages) ? body.messages : [];
+    const rawMessages: ChatTurn[] = Array.isArray(body?.messages) ? body.messages : [];
+    const messages = rawMessages.slice(-12); // keep context fast and bounded
 
     if (messages.length === 0) {
       return sendJson(res, 400, { error: 'messages array is required' });
@@ -288,12 +449,40 @@ export default async function handler(req: IncomingMessage & { body?: any }, res
 
     if (groqKey) {
       const result = await runGroqAgent(messages, groqKey);
-      return sendJson(res, 200, result);
+      return sendJson(
+        res,
+        200,
+        {
+          ...result,
+          rateLimit: {
+            remainingMinute: rl.remainingMinute,
+            limitMinute: RATE_LIMIT_MAX_PER_MIN,
+          },
+        },
+        {
+          'X-RateLimit-Limit': String(RATE_LIMIT_MAX_PER_MIN),
+          'X-RateLimit-Remaining': String(rl.remainingMinute),
+        }
+      );
     }
 
     if (geminiKey) {
       const result = await runGeminiAgent(messages, geminiKey);
-      return sendJson(res, 200, result);
+      return sendJson(
+        res,
+        200,
+        {
+          ...result,
+          rateLimit: {
+            remainingMinute: rl.remainingMinute,
+            limitMinute: RATE_LIMIT_MAX_PER_MIN,
+          },
+        },
+        {
+          'X-RateLimit-Limit': String(RATE_LIMIT_MAX_PER_MIN),
+          'X-RateLimit-Remaining': String(rl.remainingMinute),
+        }
+      );
     }
 
     return sendJson(res, 503, {

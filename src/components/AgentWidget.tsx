@@ -1,9 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
+  Calendar,
   CalendarCheck,
+  Check,
   CheckCircle2,
+  Copy,
   Cpu,
+  FileText,
   Mail,
   MessageSquare,
   Send,
@@ -17,6 +21,13 @@ type StructuredItem = {
   detail: string;
 };
 
+type BusinessReport = {
+  whatYouWant: string;
+  whatIsPossible: string[];
+  benefits: string[];
+  timeline: string;
+};
+
 type Message = {
   id: string;
   role: 'user' | 'agent';
@@ -24,15 +35,39 @@ type Message = {
   text: string;
   items?: StructuredItem[];
   trace?: string[];
-  action?: 'booking-form' | 'platforms' | 'booked' | null;
+  action?: 'appointment-form' | 'report-card' | 'platforms' | 'booked' | null;
+  report?: BusinessReport;
+  calendarUrl?: string;
 };
 
 const QUICK_PROMPTS = [
+  'Create a report for my business',
+  'Book an appointment',
   'What can you build for my website?',
-  'How does deployment work?',
   'Show your live web platforms',
-  'Book a consultation',
 ];
+
+const TIME_SLOTS = ['10:00 AM', '12:00 PM', '03:00 PM', '06:00 PM', '08:00 PM'];
+
+function buildGoogleCalendarUrl(title: string, date: string, time: string, details: string): string {
+  const cleanDate = date.replace(/-/g, '');
+  const match = time.match(/^(\d{2}):(\d{2})\s(AM|PM)$/);
+  let hour = 10;
+  let minute = 0;
+  if (match) {
+    hour = parseInt(match[1], 10);
+    minute = parseInt(match[2], 10);
+    if (match[3] === 'PM' && hour !== 12) hour += 12;
+    if (match[3] === 'AM' && hour === 12) hour = 0;
+  }
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const start = `${cleanDate}T${pad(hour)}${pad(minute)}00`;
+  const endHour = (hour + 1) % 24;
+  const end = `${cleanDate}T${pad(endHour)}${pad(minute)}00`;
+  return `https://calendar.google.com/calendar/render?action=TEMPLATE&text=${encodeURIComponent(
+    title
+  )}&dates=${start}/${end}&details=${encodeURIComponent(details)}`;
+}
 
 interface AgentWidgetProps {
   open: boolean;
@@ -40,25 +75,36 @@ interface AgentWidgetProps {
 }
 
 export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
+  const todayIso = new Date().toISOString().split('T')[0];
+
   const [messages, setMessages] = useState<Message[]>([
     {
       id: 'welcome',
       role: 'agent',
       title: 'Kinetix AI Online',
       trace: ['endpoint:/api/agent → ready'],
-      text: 'Ask how we deploy Agentic AI for your business, review our in-house platforms, or start a consultation brief.',
+      text: 'Describe your business to get a Feasibility & Benefit Report, or book an appointment directly.',
       items: [
-        { label: 'Capabilities', detail: '24/7 Website & Operations Agents' },
-        { label: 'Action', detail: 'Real-time tool calling & lead scoping' },
+        { label: 'Feasibility Report', detail: 'What is possible + expected ROI for your business' },
+        { label: 'Appointment', detail: 'Pick a date & time slot right inside this chat' },
       ],
     },
   ]);
+
   const [activeModel, setActiveModel] = useState<string>('Live LLM Agent');
+  const [remainingQuota, setRemainingQuota] = useState<number>(10);
   const [input, setInput] = useState('');
   const [thinking, setThinking] = useState(false);
-  const [leadName, setLeadName] = useState('');
-  const [leadBusiness, setLeadBusiness] = useState('');
-  const [leadGoal, setLeadGoal] = useState('');
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const lastSendRef = useRef<number>(0);
+
+  // Appointment Form State
+  const [apptName, setApptName] = useState('');
+  const [apptContact, setApptContact] = useState('');
+  const [apptDate, setApptDate] = useState(todayIso);
+  const [apptTime, setApptTime] = useState(TIME_SLOTS[1]);
+  const [apptTopic, setApptTopic] = useState('');
+
   const endRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -71,8 +117,12 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
     const trimmed = text.trim();
     if (!trimmed || thinking) return;
 
+    const now = Date.now();
+    if (now - lastSendRef.current < 1200) return;
+    lastSendRef.current = now;
+
     const userMsg: Message = {
-      id: `u-${Date.now()}`,
+      id: `u-${now}`,
       role: 'user',
       text: trimmed,
     };
@@ -94,6 +144,7 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
                   title: m.title,
                   text: m.text,
                   items: m.items,
+                  report: m.report,
                 }),
         }));
 
@@ -107,12 +158,17 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
 
       if (!resp.ok) {
         const errTitle =
-          data?.error === 'LLM_NOT_CONFIGURED'
-            ? 'API Key Required'
-            : 'Agent Error';
+          resp.status === 429
+            ? 'Rate Limit Reached'
+            : data?.error === 'LLM_NOT_CONFIGURED'
+              ? 'API Key Required'
+              : 'Agent Error';
         const errDetail =
           data?.message ||
           'Add GROQ_API_KEY or GEMINI_API_KEY in Vercel Environment Variables and redeploy.';
+        if (resp.status === 429) {
+          setRemainingQuota(0);
+        }
         setMessages((prev) => [
           ...prev,
           {
@@ -121,17 +177,21 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
             title: errTitle,
             trace: [`endpoint:/api/agent → HTTP ${resp.status}`],
             text: errDetail,
-            items: [
-              { label: 'Provider Options', detail: 'GROQ_API_KEY or GEMINI_API_KEY' },
-              { label: 'Where to Add', detail: 'Vercel → Project Settings → Environment Variables' },
-            ],
+            items:
+              resp.status === 429
+                ? [{ label: 'Cooldown', detail: `Try again in ${data?.retryAfterSec || 60}s` }]
+                : [
+                    { label: 'Provider Options', detail: 'GROQ_API_KEY or GEMINI_API_KEY' },
+                    { label: 'Where to Add', detail: 'Vercel → Project Settings → Environment Variables' },
+                  ],
           },
         ]);
         return;
       }
 
-      if (data.model) {
-        setActiveModel(data.model);
+      if (data.model) setActiveModel(data.model);
+      if (typeof data.rateLimit?.remainingMinute === 'number') {
+        setRemainingQuota(data.rateLimit.remainingMinute);
       }
 
       setMessages((prev) => [
@@ -144,6 +204,7 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
           items: Array.isArray(data.items) ? data.items : [],
           trace: Array.isArray(data.trace) ? data.trace : [],
           action: data.action || null,
+          report: data.report || undefined,
         },
       ]);
     } catch {
@@ -154,7 +215,7 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
           role: 'agent',
           title: 'Connection Error',
           trace: ['endpoint:/api/agent → unreachable'],
-          text: 'Could not reach /api/agent. On Vercel production, ensure GROQ_API_KEY or GEMINI_API_KEY is configured.',
+          text: 'Could not reach /api/agent. Ensure it is deployed on Vercel with GROQ_API_KEY or GEMINI_API_KEY.',
         },
       ]);
     } finally {
@@ -162,15 +223,46 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
     }
   };
 
-  const handleBookingSubmit = (e: React.FormEvent) => {
+  const handleCopyReport = async (msgId: string, report: BusinessReport) => {
+    const formatted = [
+      'KINETIXWORLD — AGENTIC AI FEASIBILITY REPORT',
+      `What You Want: ${report.whatYouWant}`,
+      '',
+      'What Is Possible:',
+      ...report.whatIsPossible.map((p) => `- ${p}`),
+      '',
+      'Business Benefits:',
+      ...report.benefits.map((b) => `- ${b}`),
+      '',
+      `Estimated Timeline: ${report.timeline}`,
+    ].join('\n');
+
+    try {
+      await navigator.clipboard.writeText(formatted);
+      setCopiedId(msgId);
+      setTimeout(() => setCopiedId(null), 2000);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  const handleAppointmentSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!leadName.trim()) return;
+    if (!apptName.trim() || !apptContact.trim()) return;
+
+    const topic = apptTopic.trim() || 'Agentic AI Consultation';
+    const calUrl = buildGoogleCalendarUrl(
+      `KinetixWorld Appointment — ${apptName.trim()}`,
+      apptDate,
+      apptTime,
+      `Topic: ${topic}\nContact: ${apptContact.trim()}`
+    );
 
     const subject = encodeURIComponent(
-      `Agentic AI Consultation — ${leadName.trim()}${leadBusiness.trim() ? ` (${leadBusiness.trim()})` : ''}`
+      `Appointment Request: ${apptDate} at ${apptTime} — ${apptName.trim()}`
     );
     const body = encodeURIComponent(
-      `Name: ${leadName.trim()}\nBusiness/Website: ${leadBusiness.trim() || 'N/A'}\nGoal: ${leadGoal.trim() || 'Custom Agentic AI deployment'}`
+      `Name: ${apptName.trim()}\nContact: ${apptContact.trim()}\nDate: ${apptDate}\nTime: ${apptTime}\nTopic: ${topic}`
     );
 
     setMessages((prev) => [
@@ -178,18 +270,19 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
       {
         id: `b-${Date.now()}`,
         role: 'agent',
-        title: 'Brief Prepared',
+        title: 'Appointment Prepared',
         trace: [
-          `tool:qualify_lead → ${leadName.trim()}`,
-          'tool:prepare_handoff → email_ready',
+          `tool:book_appointment → ${apptDate} ${apptTime}`,
+          'tool:calendar_link → generated',
         ],
-        text: 'Your structured consultation brief is ready to send:',
+        text: `Your appointment slot for ${apptDate} at ${apptTime} is ready. Add it to Google Calendar or send the confirmation email:`,
         items: [
-          { label: 'Contact', detail: leadName.trim() },
-          { label: 'Website', detail: leadBusiness.trim() || 'Not specified' },
-          { label: 'Objective', detail: leadGoal.trim() || 'Custom Agentic AI' },
+          { label: 'Client', detail: `${apptName.trim()} (${apptContact.trim()})` },
+          { label: 'Schedule', detail: `${apptDate} • ${apptTime}` },
+          { label: 'Topic', detail: topic },
         ],
         action: 'booked',
+        calendarUrl: calUrl,
       },
     ]);
 
@@ -198,7 +291,6 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
 
   return (
     <>
-      {/* Floating Launcher Button */}
       {!open && (
         <button
           onClick={() => onToggle(true)}
@@ -214,11 +306,10 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
         </button>
       )}
 
-      {/* Agentic AI Panel */}
       {open && (
-        <div className="fixed bottom-5 right-5 z-50 w-[min(100vw-2rem,400px)] h-[560px] max-h-[84vh] bg-white rounded-3xl border border-black/[0.08] shadow-minimal-hover flex flex-col overflow-hidden animate-fade-up">
+        <div className="fixed bottom-5 right-5 z-50 w-[min(100vw-2rem,420px)] h-[590px] max-h-[86vh] bg-white rounded-3xl border border-black/[0.08] shadow-minimal-hover flex flex-col overflow-hidden animate-fade-up">
           {/* Header */}
-          <div className="px-5 py-4 bg-[#FAF9F6] border-b border-black/[0.06] flex items-center justify-between">
+          <div className="px-5 py-3.5 bg-[#FAF9F6] border-b border-black/[0.06] flex items-center justify-between">
             <div className="flex items-center gap-2.5">
               <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#9C8DD4] to-[#7F6EC4] text-white font-bold text-sm flex items-center justify-center shadow-purple-glow">
                 K
@@ -228,8 +319,10 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
                   <span>Kinetix AI</span>
                   <span className="w-2 h-2 rounded-full bg-[#4ADE80]" />
                 </div>
-                <div className="text-[11px] font-mono text-[#757575]">
-                  {activeModel}
+                <div className="text-[11px] font-mono text-[#757575] flex items-center gap-2">
+                  <span className="truncate max-w-[160px]">{activeModel}</span>
+                  <span>&bull;</span>
+                  <span>{remainingQuota}/10 min</span>
                 </div>
               </div>
             </div>
@@ -253,7 +346,7 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
                 }`}
               >
                 {msg.trace && msg.trace.length > 0 && (
-                  <div className="mb-1.5 px-2.5 py-1 rounded-lg bg-white/80 border border-black/[0.05] text-[10px] font-mono text-[#757575] space-y-0.5 max-w-[92%]">
+                  <div className="mb-1.5 px-2.5 py-1 rounded-lg bg-white/80 border border-black/[0.05] text-[10px] font-mono text-[#757575] space-y-0.5 max-w-[94%]">
                     {msg.trace.map((t) => (
                       <div key={t} className="flex items-center gap-1.5">
                         <Cpu className="w-3 h-3 text-[#9C8DD4] shrink-0" />
@@ -268,7 +361,7 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
                     {msg.text}
                   </div>
                 ) : (
-                  <div className="w-[92%] bg-white rounded-2xl rounded-bl-sm p-3.5 border border-black/[0.06] shadow-minimal space-y-2.5">
+                  <div className="w-[94%] bg-white rounded-2xl rounded-bl-sm p-3.5 border border-black/[0.06] shadow-minimal space-y-2.5">
                     {msg.title && (
                       <div className="text-xs font-bold uppercase tracking-wider text-[#6E5EB8] font-mono">
                         {msg.title}
@@ -279,10 +372,7 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
                     {msg.items && msg.items.length > 0 && (
                       <div className="divide-y divide-black/[0.05] rounded-xl bg-[#FAF9F6] border border-black/[0.05]">
                         {msg.items.map((item) => (
-                          <div
-                            key={item.label}
-                            className="px-3 py-2 flex flex-col gap-0.5"
-                          >
+                          <div key={item.label} className="px-3 py-2 flex flex-col gap-0.5">
                             <span className="text-xs font-semibold text-[#212529]">
                               {item.label}
                             </span>
@@ -293,59 +383,171 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
                         ))}
                       </div>
                     )}
+
+                    {/* Structured Feasibility & Benefit Report Card */}
+                    {msg.action === 'report-card' && msg.report && (
+                      <div className="rounded-xl bg-[#FAF9F6] border border-[#9C8DD4]/30 p-3 space-y-2.5">
+                        <div className="flex items-center justify-between">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#6E5EB8]">
+                            <FileText className="w-3.5 h-3.5" />
+                            Feasibility &amp; ROI Report
+                          </span>
+                          <span className="font-mono text-[10px] px-2 py-0.5 rounded-full bg-[#F1EEFB] text-[#6E5EB8]">
+                            {msg.report.timeline}
+                          </span>
+                        </div>
+
+                        <div>
+                          <div className="text-[11px] font-mono uppercase text-[#757575]">
+                            What You Want
+                          </div>
+                          <p className="text-xs text-[#212529] mt-0.5">{msg.report.whatYouWant}</p>
+                        </div>
+
+                        <div>
+                          <div className="text-[11px] font-mono uppercase text-[#757575]">
+                            What Is Possible
+                          </div>
+                          <ul className="mt-1 space-y-1">
+                            {msg.report.whatIsPossible.map((pt) => (
+                              <li key={pt} className="text-xs text-[#212529] flex items-start gap-1.5">
+                                <CheckCircle2 className="w-3.5 h-3.5 text-[#9C8DD4] shrink-0 mt-0.5" />
+                                <span>{pt}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+
+                        <div>
+                          <div className="text-[11px] font-mono uppercase text-[#757575]">
+                            Business Benefits
+                          </div>
+                          <ul className="mt-1 space-y-1">
+                            {msg.report.benefits.map((b) => (
+                              <li key={b} className="text-xs text-[#212529] flex items-start gap-1.5">
+                                <CheckCircle2 className="w-3.5 h-3.5 text-[#4ADE80] shrink-0 mt-0.5" />
+                                <span>{b}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+
+                        <div className="flex flex-wrap gap-2 pt-1">
+                          <button
+                            onClick={() => handleCopyReport(msg.id, msg.report!)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white border border-black/[0.08] text-[11px] font-semibold text-[#212529] hover:bg-[#F1F3F5]"
+                          >
+                            {copiedId === msg.id ? (
+                              <>
+                                <Check className="w-3 h-3 text-[#4ADE80]" />
+                                <span>Copied</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3 h-3" />
+                                <span>Copy Report</span>
+                              </>
+                            )}
+                          </button>
+                          <button
+                            onClick={() => sendQuery('Book an appointment for this report')}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#9C8DD4] hover:bg-[#8A7BC7] text-white text-[11px] font-semibold"
+                          >
+                            <CalendarCheck className="w-3 h-3" />
+                            <span>Book Appointment</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
 
-                {/* Inline Consultation Form Action */}
-                {msg.action === 'booking-form' && (
+                {/* Interactive Appointment Scheduler */}
+                {msg.action === 'appointment-form' && (
                   <form
-                    onSubmit={handleBookingSubmit}
-                    className="mt-2 w-[92%] bg-white rounded-2xl p-3.5 border border-[#9C8DD4]/30 shadow-minimal space-y-2.5"
+                    onSubmit={handleAppointmentSubmit}
+                    className="mt-2 w-[94%] bg-white rounded-2xl p-3.5 border border-[#9C8DD4]/30 shadow-minimal space-y-2.5"
                   >
                     <div className="flex items-center gap-1.5 text-xs font-semibold text-[#6E5EB8]">
                       <CalendarCheck className="w-3.5 h-3.5" />
-                      <span>Quick Consultation Brief</span>
+                      <span>Schedule Appointment</span>
                     </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <input
+                        type="date"
+                        required
+                        min={todayIso}
+                        value={apptDate}
+                        onChange={(e) => setApptDate(e.target.value)}
+                        className="px-2.5 py-1.5 rounded-lg bg-[#E9F2F7] text-xs text-[#212529] focus:outline-none focus:ring-2 focus:ring-[#9C8DD4]/50"
+                      />
+                      <select
+                        value={apptTime}
+                        onChange={(e) => setApptTime(e.target.value)}
+                        className="px-2.5 py-1.5 rounded-lg bg-[#E9F2F7] text-xs text-[#212529] focus:outline-none focus:ring-2 focus:ring-[#9C8DD4]/50"
+                      >
+                        {TIME_SLOTS.map((slot) => (
+                          <option key={slot} value={slot}>
+                            {slot}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
                     <input
                       type="text"
                       required
-                      value={leadName}
-                      onChange={(e) => setLeadName(e.target.value)}
+                      value={apptName}
+                      onChange={(e) => setApptName(e.target.value)}
                       placeholder="Your Name"
                       className="w-full px-3 py-1.5 rounded-lg bg-[#E9F2F7] text-xs text-[#212529] placeholder:text-[#757575] focus:outline-none focus:ring-2 focus:ring-[#9C8DD4]/50"
                     />
                     <input
                       type="text"
-                      value={leadBusiness}
-                      onChange={(e) => setLeadBusiness(e.target.value)}
-                      placeholder="Business / Website URL"
+                      required
+                      value={apptContact}
+                      onChange={(e) => setApptContact(e.target.value)}
+                      placeholder="Email or WhatsApp Number"
                       className="w-full px-3 py-1.5 rounded-lg bg-[#E9F2F7] text-xs text-[#212529] placeholder:text-[#757575] focus:outline-none focus:ring-2 focus:ring-[#9C8DD4]/50"
                     />
                     <input
                       type="text"
-                      value={leadGoal}
-                      onChange={(e) => setLeadGoal(e.target.value)}
-                      placeholder="What should the AI automate?"
+                      value={apptTopic}
+                      onChange={(e) => setApptTopic(e.target.value)}
+                      placeholder="Project / Business Goal"
                       className="w-full px-3 py-1.5 rounded-lg bg-[#E9F2F7] text-xs text-[#212529] placeholder:text-[#757575] focus:outline-none focus:ring-2 focus:ring-[#9C8DD4]/50"
                     />
                     <button
                       type="submit"
                       className="w-full py-2 rounded-xl bg-[#9C8DD4] hover:bg-[#8A7BC7] text-white text-xs font-semibold transition-colors"
                     >
-                      Send Consultation Request
+                      Confirm Appointment
                     </button>
                   </form>
                 )}
 
                 {msg.action === 'booked' && (
-                  <a
-                    href={`mailto:${KINETIX_CONFIG.brand.email}`}
-                    className="mt-2 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#F1EEFB] text-[#6E5EB8] text-xs font-semibold"
-                  >
-                    <Mail className="w-3.5 h-3.5" />
-                    <span>Open Email Client</span>
-                    <CheckCircle2 className="w-3.5 h-3.5 text-[#4ADE80]" />
-                  </a>
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    {msg.calendarUrl && (
+                      <a
+                        href={msg.calendarUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#9C8DD4] text-white text-xs font-semibold"
+                      >
+                        <Calendar className="w-3.5 h-3.5" />
+                        <span>Add to Google Calendar</span>
+                      </a>
+                    )}
+                    <a
+                      href={`mailto:${KINETIX_CONFIG.brand.email}`}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#F1EEFB] text-[#6E5EB8] text-xs font-semibold"
+                    >
+                      <Mail className="w-3.5 h-3.5" />
+                      <span>Email Client</span>
+                    </a>
+                  </div>
                 )}
 
                 {msg.action === 'platforms' && (
@@ -395,7 +597,7 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
               type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="Ask Kinetix AI..."
+              placeholder="Describe your business or book a call..."
               className="flex-1 px-3.5 py-2 rounded-full bg-[#E9F2F7] text-sm text-[#212529] placeholder:text-[#757575] focus:outline-none focus:ring-2 focus:ring-[#9C8DD4]/50"
             />
             <button
