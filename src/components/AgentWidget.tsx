@@ -100,10 +100,12 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
 
   // Appointment Form State
   const [apptName, setApptName] = useState('');
-  const [apptContact, setApptContact] = useState('');
+  const [apptEmail, setApptEmail] = useState('');
+  const [apptPhone, setApptPhone] = useState('');
   const [apptDate, setApptDate] = useState(todayIso);
   const [apptTime, setApptTime] = useState(TIME_SLOTS[1]);
   const [apptTopic, setApptTopic] = useState('');
+  const [bookingLoading, setBookingLoading] = useState(false);
 
   const endRef = useRef<HTMLDivElement | null>(null);
 
@@ -246,38 +248,67 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
     }
   };
 
-  const handleAppointmentSubmit = (e: React.FormEvent) => {
+  const handleAppointmentSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!apptName.trim() || !apptContact.trim()) return;
+    if (!apptName.trim() || !apptEmail.trim() || bookingLoading) return;
 
+    setBookingLoading(true);
     const topic = apptTopic.trim() || 'Agentic AI Consultation';
+    const latestReport = [...messages].reverse().find((m) => m.report)?.report || null;
+    const conversationSummary = messages
+      .filter((m) => m.id !== 'welcome')
+      .map((m) => `${m.role === 'user' ? 'Client' : 'Kinetix AI'}: ${m.text}`)
+      .join('\n');
+
     const calUrl = buildGoogleCalendarUrl(
       `KinetixWorld Appointment — ${apptName.trim()}`,
       apptDate,
       apptTime,
-      `Topic: ${topic}\nContact: ${apptContact.trim()}`
+      `Topic: ${topic}\nEmail: ${apptEmail.trim()}${apptPhone.trim() ? `\nPhone: ${apptPhone.trim()}` : ''}`
     );
 
-    const subject = encodeURIComponent(
-      `Appointment Request: ${apptDate} at ${apptTime} — ${apptName.trim()}`
-    );
-    const body = encodeURIComponent(
-      `Name: ${apptName.trim()}\nContact: ${apptContact.trim()}\nDate: ${apptDate}\nTime: ${apptTime}\nTopic: ${topic}`
-    );
+    let emailsSent = false;
+    try {
+      const resp = await fetch('/api/book', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: apptName.trim(),
+          customerEmail: apptEmail.trim(),
+          phone: apptPhone.trim(),
+          date: apptDate,
+          time: apptTime,
+          topic,
+          report: latestReport,
+          conversationSummary,
+          calendarUrl: calUrl,
+        }),
+      });
+      const data = await resp.json();
+      emailsSent = Boolean(resp.ok && data?.emailsSent);
+    } catch {
+      emailsSent = false;
+    } finally {
+      setBookingLoading(false);
+    }
 
     setMessages((prev) => [
       ...prev,
       {
         id: `b-${Date.now()}`,
         role: 'agent',
-        title: 'Appointment Prepared',
+        title: emailsSent ? 'Appointment Confirmed & Emails Sent' : 'Appointment Scheduled',
         trace: [
           `tool:book_appointment → ${apptDate} ${apptTime}`,
-          'tool:calendar_link → generated',
+          emailsSent
+            ? `tool:send_emails → owner + ${apptEmail.trim()}`
+            : 'tool:calendar_link → generated',
         ],
-        text: `Your appointment slot for ${apptDate} at ${apptTime} is ready. Add it to Google Calendar or send the confirmation email:`,
+        text: emailsSent
+          ? `Confirmed for ${apptDate} at ${apptTime}. Confirmation and your full report have been emailed to both ${apptEmail.trim()} and ${KINETIX_CONFIG.brand.email}.`
+          : `Your slot for ${apptDate} at ${apptTime} is prepared. Add it to Google Calendar or send the confirmation email below:`,
         items: [
-          { label: 'Client', detail: `${apptName.trim()} (${apptContact.trim()})` },
+          { label: 'Client', detail: `${apptName.trim()} (${apptEmail.trim()})` },
           { label: 'Schedule', detail: `${apptDate} • ${apptTime}` },
           { label: 'Topic', detail: topic },
         ],
@@ -286,7 +317,19 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
       },
     ]);
 
-    window.location.href = `mailto:${KINETIX_CONFIG.brand.email}?subject=${subject}&body=${body}`;
+    if (!emailsSent) {
+      const subject = encodeURIComponent(
+        `Appointment Request: ${apptDate} at ${apptTime} — ${apptName.trim()}`
+      );
+      const body = encodeURIComponent(
+        `Name: ${apptName.trim()}\nEmail: ${apptEmail.trim()}\nPhone: ${apptPhone.trim() || 'N/A'}\nDate: ${apptDate}\nTime: ${apptTime}\nTopic: ${topic}\n\n${
+          latestReport
+            ? `Feasibility Report:\nGoal: ${latestReport.whatYouWant}\nTimeline: ${latestReport.timeline}\n`
+            : ''
+        }`
+      );
+      window.location.href = `mailto:${KINETIX_CONFIG.brand.email}?subject=${subject}&body=${body}`;
+    }
   };
 
   return (
@@ -504,11 +547,18 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
                       className="w-full px-3 py-1.5 rounded-lg bg-[#E9F2F7] text-xs text-[#212529] placeholder:text-[#757575] focus:outline-none focus:ring-2 focus:ring-[#9C8DD4]/50"
                     />
                     <input
-                      type="text"
+                      type="email"
                       required
-                      value={apptContact}
-                      onChange={(e) => setApptContact(e.target.value)}
-                      placeholder="Email or WhatsApp Number"
+                      value={apptEmail}
+                      onChange={(e) => setApptEmail(e.target.value)}
+                      placeholder="Your Email (for confirmation)"
+                      className="w-full px-3 py-1.5 rounded-lg bg-[#E9F2F7] text-xs text-[#212529] placeholder:text-[#757575] focus:outline-none focus:ring-2 focus:ring-[#9C8DD4]/50"
+                    />
+                    <input
+                      type="text"
+                      value={apptPhone}
+                      onChange={(e) => setApptPhone(e.target.value)}
+                      placeholder="WhatsApp / Phone (optional)"
                       className="w-full px-3 py-1.5 rounded-lg bg-[#E9F2F7] text-xs text-[#212529] placeholder:text-[#757575] focus:outline-none focus:ring-2 focus:ring-[#9C8DD4]/50"
                     />
                     <input
@@ -520,9 +570,10 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
                     />
                     <button
                       type="submit"
-                      className="w-full py-2 rounded-xl bg-[#9C8DD4] hover:bg-[#8A7BC7] text-white text-xs font-semibold transition-colors"
+                      disabled={bookingLoading}
+                      className="w-full py-2 rounded-xl bg-[#9C8DD4] hover:bg-[#8A7BC7] disabled:opacity-50 text-white text-xs font-semibold transition-colors"
                     >
-                      Confirm Appointment
+                      {bookingLoading ? 'Confirming & Sending...' : 'Confirm Appointment'}
                     </button>
                   </form>
                 )}
