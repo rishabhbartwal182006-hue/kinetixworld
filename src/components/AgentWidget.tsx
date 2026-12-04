@@ -24,7 +24,7 @@ type Message = {
   text: string;
   items?: StructuredItem[];
   trace?: string[];
-  action?: 'booking-form' | 'platforms' | 'booked';
+  action?: 'booking-form' | 'platforms' | 'booked' | null;
 };
 
 const QUICK_PROMPTS = [
@@ -33,119 +33,6 @@ const QUICK_PROMPTS = [
   'Show your live web platforms',
   'Book a consultation',
 ];
-
-function buildAgentResponse(input: string): {
-  title: string;
-  text: string;
-  items?: StructuredItem[];
-  trace: string[];
-  action?: Message['action'];
-} {
-  const q = input.toLowerCase();
-
-  if (
-    q.includes('book') ||
-    q.includes('consult') ||
-    q.includes('call') ||
-    q.includes('price') ||
-    q.includes('quote') ||
-    q.includes('hire')
-  ) {
-    return {
-      title: 'Consultation & Scoping',
-      trace: [
-        'tool:qualify_intent → consultation_request',
-        'tool:load_booking_card → ready',
-      ],
-      text: 'Provide your details below to generate a direct technical scoping brief.',
-      items: [
-        { label: 'Turnaround', detail: 'Response within 24 hours' },
-        { label: 'Scope', detail: 'Website audit, architecture & timeline' },
-      ],
-      action: 'booking-form',
-    };
-  }
-
-  if (
-    q.includes('platform') ||
-    q.includes('class') ||
-    q.includes('coder') ||
-    q.includes('exam') ||
-    q.includes('board') ||
-    q.includes('student') ||
-    q.includes('parent')
-  ) {
-    return {
-      title: 'In-House Web Platforms',
-      trace: [
-        'tool:fetch_platforms → 4 live systems',
-        'tool:format_summary → verified',
-      ],
-      text: 'Four full-stack web applications engineered and operated daily:',
-      items: KINETIX_CONFIG.platforms.map((p) => ({
-        label: p.name,
-        detail: p.category,
-      })),
-      action: 'platforms',
-    };
-  }
-
-  if (
-    q.includes('how') ||
-    q.includes('process') ||
-    q.includes('deploy') ||
-    q.includes('time') ||
-    q.includes('work')
-  ) {
-    return {
-      title: '4-Step Deployment Pipeline',
-      trace: [
-        'tool:read_architecture → 4-step deployment',
-        'tool:synthesize_response → ready',
-      ],
-      text: 'Structured rollout from initial audit to live autonomous operation:',
-      items: KINETIX_CONFIG.process.map((p) => ({
-        label: `${p.step} • ${p.title}`,
-        detail: p.description,
-      })),
-    };
-  }
-
-  if (
-    q.includes('build') ||
-    q.includes('website') ||
-    q.includes('agent') ||
-    q.includes('offer') ||
-    q.includes('service')
-  ) {
-    return {
-      title: 'Agentic AI Capabilities',
-      trace: [
-        'tool:query_capabilities → 3 core systems',
-        'tool:match_use_case → website_agentic_ai',
-      ],
-      text: 'Core systems engineered for client websites and operations:',
-      items: KINETIX_CONFIG.capabilities.map((c) => ({
-        label: c.name,
-        detail: c.tag,
-      })),
-    };
-  }
-
-  return {
-    title: 'Kinetix AI Concierge',
-    trace: [
-      'tool:search_knowledge → kinetixworld_core',
-      'tool:compose_reply → verified',
-    ],
-    text: 'Select a topic below or ask a specific question:',
-    items: [
-      { label: 'Capabilities', detail: 'Website agents, CRM automation & RAG' },
-      { label: 'Deployment', detail: '4-step audit-to-production process' },
-      { label: 'Platforms', detail: 'Online Coder, Exam Engine & Digital Board' },
-    ],
-  };
-}
 
 interface AgentWidgetProps {
   open: boolean;
@@ -158,14 +45,15 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
       id: 'welcome',
       role: 'agent',
       title: 'Kinetix AI Online',
-      trace: ['engine:deterministic_router → ready'],
+      trace: ['endpoint:/api/agent → ready'],
       text: 'Ask how we deploy Agentic AI for your business, review our in-house platforms, or start a consultation brief.',
       items: [
         { label: 'Capabilities', detail: '24/7 Website & Operations Agents' },
-        { label: 'Action', detail: 'Instant lead qualification & scoping' },
+        { label: 'Action', detail: 'Real-time tool calling & lead scoping' },
       ],
     },
   ]);
+  const [activeModel, setActiveModel] = useState<string>('Live LLM Agent');
   const [input, setInput] = useState('');
   const [thinking, setThinking] = useState(false);
   const [leadName, setLeadName] = useState('');
@@ -179,7 +67,7 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
     }
   }, [messages, thinking, open]);
 
-  const sendQuery = (text: string) => {
+  const sendQuery = async (text: string) => {
     const trimmed = text.trim();
     if (!trimmed || thinking) return;
 
@@ -188,26 +76,90 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
       role: 'user',
       text: trimmed,
     };
-    setMessages((prev) => [...prev, userMsg]);
+
+    const nextHistory = [...messages, userMsg];
+    setMessages(nextHistory);
     setInput('');
     setThinking(true);
 
-    setTimeout(() => {
-      const reply = buildAgentResponse(trimmed);
+    try {
+      const apiMessages = nextHistory
+        .filter((m) => m.id !== 'welcome')
+        .map((m) => ({
+          role: m.role === 'user' ? ('user' as const) : ('assistant' as const),
+          content:
+            m.role === 'user'
+              ? m.text
+              : JSON.stringify({
+                  title: m.title,
+                  text: m.text,
+                  items: m.items,
+                }),
+        }));
+
+      const resp = await fetch('/api/agent', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ messages: apiMessages }),
+      });
+
+      const data = await resp.json();
+
+      if (!resp.ok) {
+        const errTitle =
+          data?.error === 'LLM_NOT_CONFIGURED'
+            ? 'API Key Required'
+            : 'Agent Error';
+        const errDetail =
+          data?.message ||
+          'Add GROQ_API_KEY or GEMINI_API_KEY in Vercel Environment Variables and redeploy.';
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `e-${Date.now()}`,
+            role: 'agent',
+            title: errTitle,
+            trace: [`endpoint:/api/agent → HTTP ${resp.status}`],
+            text: errDetail,
+            items: [
+              { label: 'Provider Options', detail: 'GROQ_API_KEY or GEMINI_API_KEY' },
+              { label: 'Where to Add', detail: 'Vercel → Project Settings → Environment Variables' },
+            ],
+          },
+        ]);
+        return;
+      }
+
+      if (data.model) {
+        setActiveModel(data.model);
+      }
+
       setMessages((prev) => [
         ...prev,
         {
           id: `a-${Date.now()}`,
           role: 'agent',
-          title: reply.title,
-          text: reply.text,
-          items: reply.items,
-          trace: reply.trace,
-          action: reply.action,
+          title: data.title || 'Kinetix AI',
+          text: data.text || '',
+          items: Array.isArray(data.items) ? data.items : [],
+          trace: Array.isArray(data.trace) ? data.trace : [],
+          action: data.action || null,
         },
       ]);
+    } catch {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `e-${Date.now()}`,
+          role: 'agent',
+          title: 'Connection Error',
+          trace: ['endpoint:/api/agent → unreachable'],
+          text: 'Could not reach /api/agent. On Vercel production, ensure GROQ_API_KEY or GEMINI_API_KEY is configured.',
+        },
+      ]);
+    } finally {
       setThinking(false);
-    }, 380);
+    }
   };
 
   const handleBookingSubmit = (e: React.FormEvent) => {
@@ -277,7 +229,7 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
                   <span className="w-2 h-2 rounded-full bg-[#4ADE80]" />
                 </div>
                 <div className="text-[11px] font-mono text-[#757575]">
-                  Structured Website Agent
+                  {activeModel}
                 </div>
               </div>
             </div>
@@ -412,7 +364,7 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
             {thinking && (
               <div className="flex items-center gap-2 text-xs font-mono text-[#757575] px-2">
                 <MessageSquare className="w-3.5 h-3.5 text-[#9C8DD4] animate-pulse" />
-                <span>Executing structured response...</span>
+                <span>Agent reasoning &amp; calling tools...</span>
               </div>
             )}
             <div ref={endRef} />
