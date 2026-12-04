@@ -444,8 +444,14 @@ export default async function handler(req: IncomingMessage & { body?: any }, res
       return sendJson(res, 400, { error: 'messages array is required' });
     }
 
-    const groqKey = process.env.GROQ_API_KEY;
-    const geminiKey = process.env.GEMINI_API_KEY;
+    const groqKey =
+      process.env.GROQ_API_KEY ||
+      process.env.GROQAPIKEY ||
+      process.env.VITE_GROQ_API_KEY;
+    const geminiKey =
+      process.env.GEMINI_API_KEY ||
+      process.env.GEMINIAPIKEY ||
+      process.env.VITE_GEMINI_API_KEY;
 
     if (groqKey) {
       const result = await runGroqAgent(messages, groqKey);

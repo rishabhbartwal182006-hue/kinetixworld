@@ -198,7 +198,10 @@ export default async function handler(req: IncomingMessage & { body?: any }, res
       });
     }
 
-    const resendKey = process.env.RESEND_API_KEY;
+    const resendKey =
+      process.env.RESEND_API_KEY ||
+      process.env.RESENDAPIKEY ||
+      process.env.VITE_RESEND_API_KEY;
     const ownerEmail = process.env.OWNER_EMAIL || 'rishabhbartwal182006@gmail.com';
     const fromEmail = process.env.FROM_EMAIL || 'KinetixWorld <onboarding@resend.dev>';
 
