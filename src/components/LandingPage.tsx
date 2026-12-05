@@ -32,6 +32,12 @@ const CAPABILITY_ICONS = [
 export const LandingPage: React.FC = () => {
   const { brand, hero, impactVideo, capabilities, process, platforms, about } = KINETIX_CONFIG;
   const [agentOpen, setAgentOpen] = useState(false);
+  const [inquirySignal, setInquirySignal] = useState(0);
+
+  const openInquiry = () => {
+    setAgentOpen(true);
+    setInquirySignal((n) => n + 1);
+  };
 
   return (
     <div className="min-h-screen bg-[#F1F3F5] text-[#212529] overflow-x-hidden">
@@ -330,13 +336,13 @@ export const LandingPage: React.FC = () => {
           <p className="text-[#757575] mb-8">
             Schedule a technical consultation for custom AI deployment, or inquire about our engineering cohorts.
           </p>
-          <a
-            href={`mailto:${brand.email}?subject=${encodeURIComponent('Consultation Request — KinetixWorld')}`}
+          <button
+            onClick={openInquiry}
             className="inline-flex items-center gap-2.5 px-7 py-3.5 rounded-full bg-[#9C8DD4] hover:bg-[#8A7BC7] text-white font-semibold shadow-purple-glow transition-all hover:-translate-y-0.5"
           >
             <Mail className="w-4 h-4" />
-            <span>{brand.email}</span>
-          </a>
+            <span>Start Project Inquiry</span>
+          </button>
         </div>
       </section>
 
@@ -355,7 +361,7 @@ export const LandingPage: React.FC = () => {
         </div>
       </footer>
 
-      <AgentWidget open={agentOpen} onToggle={setAgentOpen} />
+      <AgentWidget open={agentOpen} onToggle={setAgentOpen} openInquirySignal={inquirySignal} />
     </div>
   );
 };

@@ -43,9 +43,10 @@ const QUICK_PROMPTS = [
 interface AgentWidgetProps {
   open: boolean;
   onToggle: (open: boolean) => void;
+  openInquirySignal?: number;
 }
 
-export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
+export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle, openInquirySignal = 0 }) => {
   const [messages, setMessages] = useState<Message[]>([
     {
       id: 'welcome',
@@ -79,6 +80,25 @@ export const AgentWidget: React.FC<AgentWidgetProps> = ({ open, onToggle }) => {
       endRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
   }, [messages, thinking, open]);
+
+  useEffect(() => {
+    if (openInquirySignal > 0) {
+      setMessages((prev) => {
+        const last = prev[prev.length - 1];
+        if (last?.action === 'inquiry-form') return prev;
+        return [
+          ...prev,
+          {
+            id: `inq-${Date.now()}`,
+            role: 'agent',
+            title: 'Project Inquiry',
+            text: 'Share your project details below. We will review your requirements and reach out shortly.',
+            action: 'inquiry-form',
+          },
+        ];
+      });
+    }
+  }, [openInquirySignal]);
 
   const submitInquiry = async (
     details: { name: string; email: string; phone: string; website: string; goal: string },
